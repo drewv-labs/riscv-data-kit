@@ -450,7 +450,7 @@ if [[ "$QUIET_MODE" == "false" ]]; then
    rvdk flash <board> <medium>    # Flash board media (e.g. rvdk flash p550 usb 4)
    sudo rvdk bsp                  # Run Silicon BSP hardening only
    sudo rvdk os                   # Run OS normalization & rvdk-net-guard only
-   sudo rvdk postgresql           # Install PostgreSQL 18.6 (cache or --force-build)
+   sudo rvdk postgresql           # Install PostgreSQL 18.7 io_uring (or postgresql/19-0-base)
    sudo rvdk mods/nvme-4kn        # Format 4Kn NVMe + LVM vg_rvdk + XFS/Btrfs
    sudo rvdk mods/btrfs-raid
    sudo rvdk mods/mosquitto

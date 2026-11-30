@@ -26,7 +26,7 @@
 #       (`89-rvdk-io-uring.conf`, `90-rvdk-pg18-hugepages.conf`,
 #       `90-rvdk-tailscale-forwarding.conf`, `90-rvdk-stateful.conf`,
 #       `90-rvdk-qos.conf`, `90-rvdk-runtime.conf`, `rvdk-tailscale-gro.service`,
-#       `rvdk-local-pgdg.list`, `pgdg.list`, `/var/lib/rvdk/pgdg-riscv64`,
+#       `rvdk-local-pgdg.list`, `rvdk-local-pgdg-19.list`, `pgdg.list`, `/var/lib/rvdk/pgdg-riscv64`,
 #       `/var/lib/rvdk/ntfy-riscv64`) unless `--include-workloads` is passed.
 #
 #   • Hard Safety Boundary (NEVER touched even with `--purge`):
@@ -312,7 +312,7 @@ Options:
                          90-rvdk-tailscale-forwarding.conf,
                          90-rvdk-stateful.conf, 90-rvdk-qos.conf,
                          90-rvdk-runtime.conf, rvdk-tailscale-gro.service,
-                         rvdk-local-pgdg.list, pgdg.list,
+                         rvdk-local-pgdg.list, rvdk-local-pgdg-19.list, pgdg.list,
                          /var/lib/rvdk/pgdg-riscv64, /var/lib/rvdk/ntfy-riscv64)
   --no-restore-backups   During --purge, skip restoring /var/lib/rvdk/backups/*
                          and leave current APT/DNS/NTP/UCI configs in place
@@ -939,6 +939,7 @@ main() {
             for w_dropin in \
                 /etc/needrestart/conf.d/90-rvdk-stateful.conf \
                 /etc/apt/sources.list.d/rvdk-local-pgdg.list \
+                /etc/apt/sources.list.d/rvdk-local-pgdg-19.list \
                 /etc/apt/sources.list.d/pgdg.list; do
                 if [[ -e "$w_dropin" || -L "$w_dropin" ]]; then
                     if [[ "$include_workloads" == "true" ]]; then

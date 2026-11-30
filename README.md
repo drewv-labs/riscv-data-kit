@@ -51,8 +51,8 @@ Organizes silicon hooks by SoC die (`bsp/<vendor>/<soc>/`) and board specifics (
 <br>
 
 ### **Layer 3 — Composable Data, Storage & Network Modules (`postgresql/`, `mods/`):** 
-Self-contained, opt-in modules (`riscv64` + MMU required for PG18, NVMe/RAID, NFSv4, Tailscale, and `ntfy` — fail fast deterministically on `riscv32` / nommu) for: 
-* `io_uring` PostgreSQL 18.6 (fail-closed SHA-256 verified prebuilt `.tar.zst` bundle via pinned catalog / `--bundle-sha256` / `--allow-remote-sha256`, or explicit `--force-build` cold compilation)
+Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RAID, NFSv4, Tailscale, and `ntfy` — fail fast deterministically on `riscv32` / nommu) for: 
+* `io_uring` PostgreSQL 18.7 (`postgresql/18-7-io_uring`, default `postgresql/latest`; patches CVE-2026-6460) & PostgreSQL 19.0 pure base defaults (`postgresql/19-0-base`) — fail-closed SHA-256 verified prebuilt `.tar.zst` bundles via pinned catalog / `--bundle-sha256` / `--allow-remote-sha256`, or explicit `--force-build` cold compilation
 * Native `4Kn` NVMe + Single/Dual-LVM (`vg_rvdk`) with OS/swap disk wipe guards
 * Kernel Btrfs RAID 10
 * Eclipse Mosquitto MQTT (loopback-safe by default; authenticated LAN bind)
@@ -134,11 +134,12 @@ sudo rvdk mods/nvme-4kn --device /dev/nvme0n1 --mount /mnt/nvme_data
 sudo rvdk storage status
 sudo rvdk storage grow --lv lv_data --gb 50
 
-# Install silicon-tuned PostgreSQL 18.6 with io_uring & Sv39 HugePages (use --bundle-sha256 <hex64> or --allow-remote-sha256 for unpinned bundles)
+# Install silicon-tuned PostgreSQL 18.7 with io_uring & Sv39 HugePages (use --bundle-sha256 <hex64> or --allow-remote-sha256 for unpinned bundles)
 sudo rvdk postgresql --data-mount /mnt/nvme_data --allow-remote-sha256
 
-# Or force a reproducible cold source compile on-device
+# Or force a reproducible cold source compile on-device (PG 18.7 io_uring or PG 19.0 base defaults)
 sudo rvdk postgresql --force-build
+sudo rvdk postgresql/19-0-base --force-build
 
 # Optional storage & network modules
 sudo rvdk mods/btrfs-raid --json '[...]'

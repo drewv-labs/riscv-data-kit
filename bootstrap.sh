@@ -331,7 +331,7 @@ Core Commands:
   storage <subcmd> [...]   Live LVM capacity manager (`status`, `grow`, `shrink`, `autotune`)
   quirk <name|list> [...]  Toggle board-specific hardware quirks (`boards/<board>/quirks/`)
   flash <board> <medium>   Flash removable media on macOS/Linux (e.g. `rvdk flash p550 usb 4`, `rvdk flash p4 sd 4`)
-  postgresql               Install or build PostgreSQL 18.6 (`--force-build` to compile)
+  postgresql               Install or build PostgreSQL 18.7 io_uring (`postgresql/19-0-base` for PG 19 defaults)
   mods/<mod>               Converge storage/network mod (`nvme-4kn`, `btrfs-raid`, `mosquitto`, `ntfy`, `nfs-vault`, `tailscale`)
   utils/purge-user.sh      Migrate state & purge factory default user account
   update                   Pull latest RVDK engine from GitHub
@@ -995,7 +995,7 @@ _rvdk_guard_nommu_modules() {
         fi
         case "$MODULE" in
             postgresql|postgresql/*)
-                log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): PostgreSQL 18.6 io_uring requires riscv64 with hardware MMU (Sv39/Sv48/Sv57) and NVMe/LVM storage."
+                log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): PostgreSQL (18.7 io_uring / 19.0 base) requires riscv64 with hardware MMU (Sv39/Sv48/Sv57) and NVMe/LVM storage."
                 ;;
             mods/nvme-4kn|mods/nvme-4kn/*|mods/btrfs-raid|mods/btrfs-raid/*|mods/nfs-vault|mods/nfs-vault/*)
                 log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): requires riscv64 with hardware MMU and PCIe/NVMe block storage."
@@ -1412,7 +1412,7 @@ case "$MODULE" in
     postgresql)
         bash "${LOCAL_ROOT}/postgresql/latest/forge.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
         run_addon_tail
-        rvdk_prog 100 "PostgreSQL 18.6 converged"
+        rvdk_prog 100 "PostgreSQL 18.7 converged"
         ;;
     *)
         if [[ "$MODULE" == *".."* ]]; then
