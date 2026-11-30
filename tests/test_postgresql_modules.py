@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -21,10 +23,17 @@ BUNDLE_CATALOG = REPO_ROOT / "catalog" / "bundles.json"
 BOOTSTRAP = REPO_ROOT / "bootstrap.sh"
 UNINSTALL = REPO_ROOT / "utils" / "uninstall.sh"
 
-import sys
 
-sys.path.insert(0, str(REPO_ROOT / "tools"))
-import rvdk_ci  # noqa: E402
+def _load_rvdk_ci() -> ModuleType:
+    ci_path = REPO_ROOT / "tools" / "rvdk_ci.py"
+    spec = importlib.util.spec_from_file_location("rvdk_ci", ci_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+rvdk_ci = _load_rvdk_ci()
 
 
 def _find_bash() -> str:
