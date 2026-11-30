@@ -930,7 +930,9 @@ class TestFlashPrefixGlobAndLinuxOsGuards:
         assert needle in flash_rendered
         patched_flash = tmp_path / "flash_standalone.sh"
         patched_flash.write_text(
-            flash_rendered.replace(needle, '[[ -n "$lp_path" && -e "$lp_path" ]]', 1),
+            flash_rendered.replace(needle, '[[ -n "$lp_path" && -e "$lp_path" ]]', 1).replace(
+                "/proc/sys/kernel/random/uuid", str(tmp_path / "no_proc_uuid")
+            ),
             encoding="utf-8",
         )
 
@@ -1647,6 +1649,8 @@ class TestBspConvergeMmcPeerSafety:
             .replace('[[ -n "$live_root" && -b "$live_root" ]]', '[[ -n "$live_root" && -e "$live_root" ]]')
             .replace('[[ -n "$root_part" && -b "$root_part" ]]', '[[ -n "$root_part" && -e "$root_part" ]]')
             .replace("/tmp/rvdk_mmc_uuid.XXXXXX", f"{mnt_tmp}/rvdk_mmc_uuid.XXXXXX")
+            .replace("/etc/fstab", str(tmp_path / "no_host_fstab"))
+            .replace("/proc/sys/kernel/random/uuid", str(tmp_path / "no_proc_uuid"))
         )
         patched_bsp.write_text(patched_text, encoding="utf-8")
         return patched_bsp, sys_block, dev_dir, mnt_tmp, bin_dir, tmp_path
@@ -2708,6 +2712,7 @@ rvdk_bsp_converge_mmc_root_labels
             .replace('[[ -n "$cand" && -b "$cand" ]]', '[[ -n "$cand" && -e "$cand" ]]')
             .replace('[[ -b "$p" ]]', '[[ -e "$p" ]]')
             .replace("/tmp/rvdk_postflash.XXXXXX", f"{mnt_tmp}/rvdk_postflash.XXXXXX")
+            .replace("/proc/sys/kernel/random/uuid", str(tmp_path / "no_proc_uuid"))
             .replace('source "${_FLASH_LIB_DIR}/common.sh"', f'source "{REPO_ROOT}/lib/common.sh"')
             .replace('source "${_FLASH_LIB_DIR}/storage_guard.sh"', f'source "{REPO_ROOT}/lib/storage_guard.sh"'),
             encoding="utf-8",

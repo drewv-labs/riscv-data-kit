@@ -616,7 +616,8 @@ class TestBtrfsRaidSafety:
             .replace('[[ -b "$_canon_dev" ]]', '[[ -e "$_canon_dev" ]]')
             .replace('[[ ! -b "$dev" ]]', '[[ ! -e "$dev" ]]')
             .replace('[[ -b "$dev" ]]', '[[ -e "$dev" ]]')
-            .replace("/etc/fstab", str(fstab_path))
+            .replace('local fstab_file="${5:-/etc/fstab}"', f'local fstab_file="${{5:-{fstab_path}}}"')
+            .replace('${4:-/etc/fstab}', f'${{4:-{fstab_path}}}')
             .replace("mountpoint -q", "_rvdk_test_mountpoint_q")
         )
         script_path = tmp_path / "btrfs_raid_test.sh"
@@ -640,6 +641,7 @@ class TestBtrfsRaidSafety:
         _write_exe(bin_dir / "btrfs", "#!/usr/bin/env bash\nexit 0\n")
         _write_exe(bin_dir / "mount", "#!/usr/bin/env bash\nexit 0\n")
         _write_exe(bin_dir / "findmnt", "#!/usr/bin/env bash\nexit 1\n")
+        _write_exe(bin_dir / "systemctl", "#!/usr/bin/env bash\nexit 0\n")
         _write_exe(
             bin_dir / "blkid",
             f"""#!/usr/bin/env bash
@@ -735,6 +737,7 @@ source "{script_path}" --json '{array_json}'
 
         _write_exe(bin_dir / "mount", "#!/usr/bin/env bash\nexit 0\n")
         _write_exe(bin_dir / "findmnt", "#!/usr/bin/env bash\nexit 1\n")
+        _write_exe(bin_dir / "systemctl", "#!/usr/bin/env bash\nexit 0\n")
         _write_exe(
             bin_dir / "blkid",
             f"""#!/usr/bin/env bash
@@ -859,6 +862,7 @@ source "{script_path}" --json '{array_json}'
         _write_exe(bin_dir / "findmnt", "#!/usr/bin/env bash\nexit 1\n")
         _write_exe(bin_dir / "udevadm", "#!/usr/bin/env bash\nexit 0\n")
         _write_exe(bin_dir / "partprobe", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "systemctl", "#!/usr/bin/env bash\nexit 0\n")
         _write_exe(
             bin_dir / "blkid",
             f"""#!/usr/bin/env bash

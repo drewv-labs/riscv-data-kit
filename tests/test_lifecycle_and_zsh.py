@@ -712,7 +712,7 @@ exec "{real_uname}" "$@"
         patched_cli = tmp_path / "install_cli_test.sh"
         patched_cli.write_text(
             install_src.replace("if [[ $EUID -ne 0 ]]; then", "if false; then", 1)
-            .replace('RVDK_ENGINE_DIR="${RVDK_ENGINE_DIR:-/opt/rvdk}"', f'RVDK_ENGINE_DIR="{tmp_path / "opt" / "rvdk"}"', 1)
+            .replace('SYS_ETC_DIR="/etc/rvdk"', f'SYS_ETC_DIR="{tmp_path / "etc" / "rvdk"}"', 1)
             .replace("/usr/local/bin/rvdk", str(bin_dir_out / "rvdk"))
             .replace("/usr/local/bin", str(bin_dir_out))
             .replace("/usr/bin/rvdk", str(bin_dir_out / "rvdk_usr"))
@@ -722,6 +722,7 @@ exec "{real_uname}" "$@"
         )
         env = {
             "PATH": os.environ["PATH"],
+            "RVDK_CACHE_DIR": str(tmp_path / "var" / "cache" / "rvdk"),
             "RVDK_ENGINE_DIR": str(tmp_path / "opt" / "rvdk"),
             "RVDK_REPO_URL": str(upstream),
             "RVDK_NO_PROGBAR": "1",
