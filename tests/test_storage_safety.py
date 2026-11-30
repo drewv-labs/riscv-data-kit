@@ -995,6 +995,7 @@ class TestNvme4knTargetAndWipeConfirmation:
             rendered.replace('rvdk_require_root "${BASH_SOURCE[0]:-}" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}', "true", 1)
             .replace('[[ ! -b "$NVME_DEV" ]]', '[[ ! -e "$NVME_DEV" ]]')
             .replace("if rvdk_device_backs_os_or_swap \"$NVME_DEV\"; then", "if false; then", 1)
+            .replace("/sys/block/nvme*", f"{tmp_path}/empty_sys_block/nvme*")
         )
         script_path = tmp_path / "nvme_4kn_test.sh"
         script_path.write_text(patched, encoding="utf-8")
