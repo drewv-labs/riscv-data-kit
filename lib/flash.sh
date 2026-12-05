@@ -1205,10 +1205,510 @@ _rvdk_flash_postprocess_raw() {
     sync
 }
 
+_rvdk_flash_format_bytes() {
+    local bytes="${1:-0}"
+    [[ "$bytes" =~ ^[0-9]+$ ]] || bytes=0
+    LC_ALL=C awk -v b="$bytes" 'BEGIN {
+        if (b >= 1073741824) printf "%.2f GiB\n", b / 1073741824
+        else if (b >= 1048576) printf "%.1f MiB\n", b / 1048576
+        else if (b >= 1024) printf "%.1f KiB\n", b / 1024
+        else printf "%d B\n", b
+    }'
+}
+
+_rvdk_flash_normalize_dir_path() {
+    local p="${1:-}"
+    while [[ "$p" == *//* ]]; do
+        p="${p//\/\///}"
+    done
+    while [[ "$p" != "/" && "$p" == */ ]]; do
+        p="${p%/}"
+    done
+    printf '%s\n' "$p"
+}
+
+rvdk_flash_purge_usage() {
+    cat << 'EOF'
+Usage:
+  rvdk flash purge-cached-images [--dry-run]
+  rvdk flash purge-cached-images <board> [--dry-run]
+  rvdk flash purge-cached-images --target <board> [--dry-run]
+
+Purges locally cached flash images, SHA-256/partial sidecars, and U-Boot
+ext4 staging payloads on the workstation without touching non-flash module
+caches (e.g. tailscale, go).
+
+Options:
+      --target <board>   Purge only cached images related to <board> (tag, alias, or vendor/board; e.g. rv2, vf2, p550)
+  -n, --dry-run          Preview matching cached artifacts and reclaimable size without deleting
+  -y, --yes              Accepted for compatibility (purge runs non-interactively)
+  -h, --help             Show this help message
+EOF
+}
+
+rvdk_flash_purge_cached_images() {
+    local target_query=""
+    local tval=""
+    local dry_run="false"
+    local want_help="false"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --target)
+                [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '--target' requires a board identifier (e.g., rv2, vf2, p550)."
+                if [[ -n "$target_query" ]]; then
+                    log_fatal "Only one target board may be specified (already set to '${target_query}', unexpected '${2}')."
+                fi
+                target_query="$2"
+                shift 2
+                ;;
+            --target=*)
+                tval="${1#*=}"
+                [[ -z "$tval" ]] && log_fatal "Option '--target=' requires a board identifier (e.g., rv2, vf2, p550)."
+                if [[ -n "$target_query" ]]; then
+                    log_fatal "Only one target board may be specified (already set to '${target_query}', unexpected '${tval}')."
+                fi
+                target_query="$tval"
+                shift
+                ;;
+            -n|--dry-run)
+                dry_run="true"
+                shift
+                ;;
+            -y|--yes)
+                shift
+                ;;
+            -h|--help)
+                want_help="true"
+                shift
+                ;;
+            -*)
+                log_fatal "Unknown flag for 'rvdk flash purge-cached-images': $1"
+                ;;
+            *)
+                if [[ -n "$target_query" ]]; then
+                    log_fatal "Only one target board may be specified (already set to '${target_query}', unexpected '${1}')."
+                fi
+                target_query="$1"
+                shift
+                ;;
+        esac
+    done
+
+    if [[ "$want_help" == "true" ]]; then
+        rvdk_flash_purge_usage
+        return 0
+    fi
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        log_fatal "python3 is required to inspect board media manifests."
+    fi
+
+    local boards_root="${RVDK_BOARDS_DIR:-${_FLASH_REPO_ROOT}/boards}"
+    local target_manifest="" target_board=""
+    if [[ -n "$target_query" ]]; then
+        if ! target_manifest="$(_rvdk_flash_resolve_manifest "$target_query")"; then
+            log_fatal "Unknown board '${target_query}'. Run 'rvdk flash list' to view supported boards."
+        fi
+        target_board="$(python3 - "$target_manifest" << 'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    doc = json.load(fh)
+print(doc.get("board", ""))
+PY
+)"
+    fi
+
+    rvdk_resolve_caller
+    local os_type
+    os_type="$(uname -s)"
+
+    local -a candidate_dirs=()
+    if [[ -n "${RVDK_CACHE_DIR:-}" ]]; then
+        rvdk_assert_safe_managed_dir "$RVDK_CACHE_DIR" "RVDK_CACHE_DIR"
+        candidate_dirs+=("$(_rvdk_flash_normalize_dir_path "$RVDK_CACHE_DIR")")
+    else
+        candidate_dirs+=("/var/cache/rvdk")
+        if [[ "$os_type" == "Darwin" ]]; then
+            if [[ -n "${REAL_HOME:-}" && "$REAL_HOME" != "/" && ! -L "$REAL_HOME" ]]; then
+                candidate_dirs+=("$(_rvdk_flash_normalize_dir_path "${REAL_HOME}/Library/Caches/rvdk")")
+            fi
+        else
+            if [[ -n "${XDG_CACHE_HOME:-}" ]]; then
+                local xdg_cand=""
+                xdg_cand="$(_rvdk_flash_normalize_dir_path "${XDG_CACHE_HOME}/rvdk")"
+                if ( rvdk_assert_safe_managed_dir "$xdg_cand" "XDG_CACHE_HOME" ) 2>/dev/null; then
+                    candidate_dirs+=("$xdg_cand")
+                else
+                    log_warn "Ignoring unsafe XDG_CACHE_HOME='${XDG_CACHE_HOME}'; checking default cache directories only."
+                fi
+            fi
+            if [[ -n "${REAL_HOME:-}" && "$REAL_HOME" != "/" && ! -L "$REAL_HOME" ]]; then
+                candidate_dirs+=("$(_rvdk_flash_normalize_dir_path "${REAL_HOME}/.cache/rvdk")")
+            fi
+        fi
+    fi
+
+    local -a cache_dirs=()
+    local cdir existing dup
+    for cdir in ${candidate_dirs[@]+"${candidate_dirs[@]}"}; do
+        [[ -n "$cdir" && -d "$cdir" && ! -L "$cdir" ]] || continue
+        dup="false"
+        for existing in ${cache_dirs[@]+"${cache_dirs[@]}"}; do
+            if [[ "$existing" == "$cdir" ]]; then
+                dup="true"
+                break
+            fi
+        done
+        [[ "$dup" == "false" ]] && cache_dirs+=("$cdir")
+    done
+
+    if (( ${#cache_dirs[@]} == 0 )); then
+        if [[ -n "$target_board" ]]; then
+            log_skip "No locally cached flash images found for ${target_board}"
+        else
+            log_skip "No locally cached flash images found"
+        fi
+        return 0
+    fi
+
+    _rvdk_flash_register_cleanup
+    local tmp_plan
+    tmp_plan="$(mktemp "${TMPDIR:-/tmp}/rvdk_purge_plan.XXXXXX")"
+    _RVDK_TMPFILES+=("$tmp_plan")
+
+    if ! python3 - "$boards_root" "$target_manifest" "${cache_dirs[@]}" > "$tmp_plan" << 'PY'
+import glob
+import json
+import os
+import re
+import sys
+from urllib.parse import urlparse
+
+boards_root = sys.argv[1]
+target_manifest = sys.argv[2]
+cache_dirs = sys.argv[3:]
+
+IMAGE_RE = re.compile(r"\.(?:img|raw|iso|bin)(?:\.(?:zst|xz|bz2|gz))?$", re.IGNORECASE)
+SIDECAR_SUFFIXES = (".sha256.tmp", ".sha256", ".part")
+STAGE_STAMP_SUFFIX = ".rvdk-stage.sha256"
+
+
+def safe_filename(raw: str) -> str:
+    if not isinstance(raw, str):
+        return ""
+    name = raw.strip()
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return ""
+    if any(ord(ch) < 32 for ch in name):
+        return ""
+    return name
+
+
+def url_basename(raw_url: str) -> str:
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return ""
+    path = urlparse(raw_url.strip()).path
+    return safe_filename(os.path.basename(path))
+
+
+def strip_sidecar(name: str) -> str:
+    for suffix in SIDECAR_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def dir_size_bytes(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path, followlinks=False):
+        for fn in files:
+            fp = os.path.join(root, fn)
+            try:
+                if not os.path.islink(fp):
+                    total += os.lstat(fp).st_size
+            except OSError:
+                pass
+    return total
+
+
+def build_board_tokens(board_id: str, tag: str) -> set[str]:
+    tokens: set[str] = set()
+    vendor, slug = (board_id.split("/", 1) + [""])[:2]
+    if vendor and slug:
+        tokens.add(f"{vendor}{slug}")
+        tokens.add(f"{vendor}-{slug}")
+        slug_compact = slug.replace("-", "")
+        if slug_compact != slug:
+            tokens.add(f"{vendor}{slug_compact}")
+    if tag and len(tag) >= 3:
+        tokens.add(tag)
+    if slug and len(slug) >= 3:
+        tokens.add(slug)
+        slug_compact = slug.replace("-", "")
+        if len(slug_compact) >= 4:
+            tokens.add(slug_compact)
+    return {t.lower() for t in tokens if t}
+
+
+def token_to_regex(tok: str) -> re.Pattern[str]:
+    parts = [re.escape(p) for p in tok.split("-") if p]
+    body = "[-_]".join(parts)
+    return re.compile(rf"(?<![a-z0-9]){body}(?![a-z0-9])", re.IGNORECASE)
+
+
+board_images: dict[str, set[str]] = {}
+board_stage_dirs: dict[str, set[str]] = {}
+board_token_res: dict[str, list[tuple[int, re.Pattern[str]]]] = {}
+
+all_manifest_images: set[str] = set()
+all_stage_dirs: set[str] = set()
+all_tags: set[str] = set()
+
+target_board = ""
+target_tag = ""
+
+manifest_paths = sorted(glob.glob(os.path.join(boards_root, "*", "*", "media.json")))
+if target_manifest and os.path.abspath(target_manifest) not in {os.path.abspath(p) for p in manifest_paths}:
+    manifest_paths.append(target_manifest)
+
+for mpath in manifest_paths:
+    with open(mpath, "r", encoding="utf-8") as fh:
+        doc = json.load(fh)
+    b_id = str(doc.get("board", "")).strip().lower()
+    b_tag = str(doc.get("tag", "")).strip().lower()
+    if not b_id:
+        continue
+    if b_tag:
+        all_tags.add(b_tag)
+
+    imgs = board_images.setdefault(b_id, set())
+    stages = board_stage_dirs.setdefault(b_id, set())
+
+    media = doc.get("media") or {}
+    for med_name, spec in media.items():
+        if not isinstance(spec, dict):
+            continue
+        for cand in (
+            safe_filename(spec.get("image", "")),
+            url_basename(spec.get("url", "")),
+            url_basename(spec.get("fallback_url", "")),
+        ):
+            if cand:
+                imgs.add(cand)
+                all_manifest_images.add(cand)
+        if b_tag and med_name:
+            sdir = f"{b_tag}-{str(med_name).strip().lower()}-stage"
+            stages.add(sdir)
+            all_stage_dirs.add(sdir)
+
+    toks = build_board_tokens(b_id, b_tag)
+    board_token_res[b_id] = sorted(
+        ((len(t), token_to_regex(t)) for t in toks),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+
+    if target_manifest and os.path.abspath(mpath) == os.path.abspath(target_manifest):
+        target_board = b_id
+        target_tag = b_tag
+
+if target_manifest and not target_board:
+    sys.stderr.write(f"Failed to read board identity from {target_manifest}\n")
+    sys.exit(1)
+
+other_manifest_images: set[str] = set()
+other_stage_dirs: set[str] = set()
+if target_board:
+    for b_id, imgs in board_images.items():
+        if b_id != target_board:
+            other_manifest_images.update(imgs)
+    for b_id, stages in board_stage_dirs.items():
+        if b_id != target_board:
+            other_stage_dirs.update(stages)
+
+
+def infer_stale_board(base_name: str) -> str:
+    best_len = 0
+    best_boards: set[str] = set()
+    for b_id, patterns in board_token_res.items():
+        for tok_len, pat in patterns:
+            if tok_len < best_len:
+                break
+            if pat.search(base_name):
+                if tok_len > best_len:
+                    best_len = tok_len
+                    best_boards = {b_id}
+                elif tok_len == best_len:
+                    best_boards.add(b_id)
+                break
+    if len(best_boards) == 1:
+        return next(iter(best_boards))
+    return ""
+
+
+def stage_dir_matches(name: str) -> bool:
+    if not target_board:
+        if name in all_stage_dirs:
+            return True
+        if name.endswith("-stage"):
+            return any(name.startswith(f"{t}-") for t in all_tags if t)
+        return False
+    if name in board_stage_dirs.get(target_board, set()):
+        return True
+    if target_tag and name.startswith(f"{target_tag}-") and name.endswith("-stage"):
+        return name not in other_stage_dirs
+    return False
+
+
+def file_matches(name: str) -> bool:
+    if name.endswith(STAGE_STAMP_SUFFIX):
+        if not target_board:
+            return True
+        stem = name[: -len(STAGE_STAMP_SUFFIX)]
+        return stage_dir_matches(stem)
+
+    base = strip_sidecar(name)
+    if not target_board:
+        if base in all_manifest_images:
+            return True
+        return bool(IMAGE_RE.search(base))
+
+    if base in board_images.get(target_board, set()):
+        return True
+    if base in other_manifest_images:
+        return False
+    if not IMAGE_RE.search(base):
+        return False
+    return infer_stale_board(base) == target_board
+
+
+records: list[tuple[str, int, str]] = []
+for cdir in cache_dirs:
+    try:
+        entries = sorted(os.scandir(cdir), key=lambda e: e.name)
+    except OSError:
+        continue
+    for entry in entries:
+        try:
+            if entry.is_symlink():
+                continue
+            full_path = os.path.join(cdir, entry.name)
+            if entry.is_dir(follow_symlinks=False):
+                if stage_dir_matches(entry.name):
+                    records.append(("dir", dir_size_bytes(full_path), full_path))
+            elif entry.is_file(follow_symlinks=False):
+                if file_matches(entry.name):
+                    records.append(("file", entry.stat(follow_symlinks=False).st_size, full_path))
+        except OSError:
+            continue
+
+out = sys.stdout.buffer
+for kind, size_bytes, full_path in records:
+    out.write(f"{kind}\0{size_bytes}\0{full_path}\0".encode("utf-8"))
+PY
+    then
+        rm -f "$tmp_plan" 2>/dev/null || true
+        if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+            _rvdk_untrack_tmpfile "$tmp_plan"
+        fi
+        log_fatal "Failed to inspect cached flash images."
+    fi
+
+    local item_kind="" item_bytes="" item_path=""
+    local total_count=0 total_bytes=0
+    local human_sz="" item_label="" allowed_dir="" rel_name="" path_ok="false"
+
+    while IFS= read -r -d '' item_kind && IFS= read -r -d '' item_bytes && IFS= read -r -d '' item_path; do
+        [[ -n "$item_path" ]] || continue
+        path_ok="false"
+        for allowed_dir in "${cache_dirs[@]}"; do
+            if [[ "$item_path" == "${allowed_dir}/"* ]]; then
+                rel_name="${item_path#"${allowed_dir}/"}"
+                if [[ -n "$rel_name" && "$rel_name" != */* && "$rel_name" != "." && "$rel_name" != ".." ]]; then
+                    path_ok="true"
+                    break
+                fi
+            fi
+        done
+        if [[ "$path_ok" != "true" || -L "$item_path" ]]; then
+            log_warn "Skipping unsafe cache entry: ${item_path}"
+            continue
+        fi
+
+        human_sz="$(_rvdk_flash_format_bytes "$item_bytes")"
+        if [[ "$item_kind" == "dir" ]]; then
+            item_label="staging cache"
+        else
+            item_label="cached image"
+        fi
+
+        if [[ "$dry_run" == "true" ]]; then
+            log_info "[DRY-RUN] Would purge ${item_label}: ${item_path} (${human_sz})"
+        else
+            if [[ "$item_kind" == "dir" ]]; then
+                if ! rm -rf -- "$item_path" 2>/dev/null; then
+                    if [[ "${EUID:-$(id -u)}" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+                        _rvdk_run_priv rm -rf -- "$item_path" || log_fatal "Failed to purge cached staging directory: ${item_path}"
+                    else
+                        log_fatal "Failed to purge cached staging directory: ${item_path}"
+                    fi
+                fi
+            else
+                if ! rm -f -- "$item_path" 2>/dev/null; then
+                    if [[ "${EUID:-$(id -u)}" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+                        _rvdk_run_priv rm -f -- "$item_path" || log_fatal "Failed to purge cached image artifact: ${item_path}"
+                    else
+                        log_fatal "Failed to purge cached image artifact: ${item_path}"
+                    fi
+                fi
+            fi
+            if [[ -e "$item_path" || -L "$item_path" ]]; then
+                log_fatal "Failed to purge cached artifact: ${item_path}"
+            fi
+            log_ok "Purged ${item_label}: ${item_path} (${human_sz})"
+        fi
+
+        total_count=$(( total_count + 1 ))
+        total_bytes=$(( total_bytes + item_bytes ))
+    done < "$tmp_plan"
+
+    rm -f "$tmp_plan" 2>/dev/null || true
+    if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+        _rvdk_untrack_tmpfile "$tmp_plan"
+    fi
+
+    if (( total_count == 0 )); then
+        if [[ -n "$target_board" ]]; then
+            log_skip "No locally cached flash images found for ${target_board}"
+        else
+            log_skip "No locally cached flash images found"
+        fi
+        return 0
+    fi
+
+    local total_human
+    total_human="$(_rvdk_flash_format_bytes "$total_bytes")"
+    if [[ "$dry_run" == "true" ]]; then
+        if [[ -n "$target_board" ]]; then
+            log_info "[DRY-RUN] Would purge ${total_count} cached artifact(s) for ${target_board} (${total_human} reclaimable)."
+        else
+            log_info "[DRY-RUN] Would purge ${total_count} cached artifact(s) (${total_human} reclaimable)."
+        fi
+    else
+        if [[ -n "$target_board" ]]; then
+            log_ok "Purged ${total_count} cached artifact(s) for ${target_board} (${total_human} reclaimed)."
+        else
+            log_ok "Purged ${total_count} cached artifact(s) (${total_human} reclaimed)."
+        fi
+    fi
+}
+
 rvdk_flash_usage() {
     cat << 'EOF'
 Usage:
   rvdk flash list
+  rvdk flash purge-cached-images [<board> | --target <board>] [--dry-run]
   rvdk flash <board_tag_or_vendor/board> <medium> <disk_number_or_path> [options]
 
 Options:
@@ -1235,6 +1735,11 @@ rvdk_flash_main() {
     if [[ "${1:-}" == "list" || "${1:-}" == "--list" ]]; then
         rvdk_flash_list
         return 0
+    fi
+    if [[ "${1:-}" == "purge-cached-images" ]]; then
+        shift
+        rvdk_flash_purge_cached_images "$@"
+        return $?
     fi
 
     local board_query=""

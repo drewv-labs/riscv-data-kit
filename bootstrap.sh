@@ -319,6 +319,7 @@ Usage:
   sudo rvdk quirk <name|list> [toggle|off|on|status] [--ephemeral|--persist]
   rvdk flash <board> <medium> <disk_or_flags...>
   rvdk flash list
+  rvdk flash purge-cached-images [<board> | --target <board>] [--dry-run]
   sudo rvdk uninstall [--purge] [--dry-run] [-y]
 
 Core Commands:
@@ -460,7 +461,7 @@ case "${1:-}" in
         ;;
 esac
 
-# 2.1 `rvdk flash [list | <board> <medium> <disk_or_flags...>]` (Host macOS/Linux Media Flashers)
+# 2.1 `rvdk flash [list | purge-cached-images [--target <board>] | <board> <medium> <disk_or_flags...>]` (Host macOS/Linux Media Flashers)
 if [[ "${1:-}" == "flash" ]]; then
     shift
     FLASH_LIB="${LOCAL_ROOT}/lib/flash.sh"

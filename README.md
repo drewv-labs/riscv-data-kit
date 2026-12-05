@@ -162,11 +162,13 @@ Install `rvdk` on a macOS/Linux workstation (or run directly on a booted SBC) to
 
 ```bash
 rvdk flash list
+rvdk flash purge-cached-images                           # Purge all locally cached flash images
+rvdk flash purge-cached-images --target rv2              # Purge only cached images related to Orange Pi RV2
 rvdk flash rv2 sd 4                                      # Flash Orange Pi RV2 SD card (/dev/disk4 -> rvdk_sd_root + RTC floor)
 sudo rvdk flash rv2 emmc                                 # Bootstrap onboard RV2 eMMC from booted SD (boot0/U-Boot SPL + rvdk_emmc_root)
 rvdk flash vf2 sd 4                                      # Flash StarFive VisionFive 2 SD card (/dev/disk4)
 rvdk flash p550 usb 4                                    # Stage U-Boot ext4 recovery USB for HiFive Premier P550
-rvdk flash p550 usb --device /dev/sdX --image /path/to/custom.img.zst --sha256 <hex64>
+rvdk flash p550 usb --device /dev/sdX --image /path/to/custom.img.zst --sha256 "<hex64>"
 rvdk flash p4 sd 4 --tune iot                            # Provision Waveshare ESP32-P4-WIFI6 SD card (FAT32 RVDK_P4_SD)
 rvdk flash p4 sd --stage-only /tmp/p4-stage --tune iot   # Stage ESP32-P4 config/Kconfig fragments without touching disks
 ```
@@ -174,8 +176,8 @@ rvdk flash p4 sd --stage-only /tmp/p4-stage --tune iot   # Stage ESP32-P4 config
 ---
 
 <div align="center">
-
-**[DREW-V Labs](https://github.com/drewv-labs)**  // Indie Data Systems R&D   
+    
+「 [DREW-V LABS](https://github.com/drewv-labs) 」// Indie RISC-V Data Systems & Edge AI R&D<br>
 `Simplicity in Architecture · Efficiency in Engineering · Purity in Science · Audacity in Art · Life in Logic`
 
 </div>

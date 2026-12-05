@@ -3186,3 +3186,266 @@ exit 0
         assert "/boot" not in out_fstab
         assert (emmc_backing / "srv" / "data").is_dir()
         assert (emmc_backing / "var" / "lib" / "postgresql").is_dir()
+
+
+class TestFlashPurgeCachedImages:
+    def _populate_mixed_cache(self, tmp_path: Path) -> tuple[Path, Path]:
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir(parents=True)
+
+        # Orange Pi RV2 artifacts (current manifest + sidecars + stale version + stage dir)
+        (cache_dir / "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2").write_bytes(b"R" * 4096)
+        (cache_dir / "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2.sha256").write_text("abc\n", encoding="utf-8")
+        (cache_dir / "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2.part").write_bytes(b"P" * 512)
+        (cache_dir / "Orangepirv2_0.9.0_debian_trixie.img.bz2").write_bytes(b"O" * 2048)
+        rv2_stage = cache_dir / "rv2-sd-stage"
+        rv2_stage.mkdir()
+        (rv2_stage / "payload.img").write_bytes(b"S" * 1024)
+        (cache_dir / "rv2-sd-stage.rvdk-stage.sha256").write_text("stamp\n", encoding="utf-8")
+
+        # Orange Pi RV (non-RV2) artifact to guard against prefix collision
+        (cache_dir / "Orangepirv_1.0.0_debian.img.bz2").write_bytes(b"V" * 1024)
+
+        # StarFive VF2 & VF2-Lite artifacts
+        (cache_dir / "starfive-jh7110-202510-minimal-desktop-wayland.img.zst").write_bytes(b"F" * 4096)
+        (cache_dir / "starfive-jh7110-202510-minimal-desktop-wayland.img.bz2").write_bytes(b"F" * 2048)
+        (cache_dir / "vf2-custom-test.img.zst").write_bytes(b"C" * 1024)
+        (cache_dir / "vf2-lite-202510.img.zst").write_bytes(b"L" * 1024)
+        (cache_dir / "vf2lite-202510.img.zst").write_bytes(b"L" * 1024)
+
+        # SiFive P550 artifacts (primary + fallback + uboot_ext4 staging)
+        (cache_dir / "sifive-p550-ubuntu-24.04-preinstalled-server-riscv64.img.zst").write_bytes(b"U" * 4096)
+        (cache_dir / "ubuntu-24.04-preinstalled-server-riscv64.img.xz").write_bytes(b"U" * 2048)
+        p550_stage = cache_dir / "p550-usb-stage"
+        p550_stage.mkdir()
+        (p550_stage / "ubuntu-24.04-preinstalled-server-riscv64.img").write_bytes(b"X" * 8192)
+        (cache_dir / "p550-usb-stage.rvdk-stage.sha256").write_text("p550stamp\n", encoding="utf-8")
+
+        # Uncataloged stale flash image + tmp sidecar
+        (cache_dir / "custom-old-riscv.img.xz").write_bytes(b"Z" * 1024)
+        (cache_dir / "custom-old-riscv.img.xz.sha256.tmp").write_text("tmp\n", encoding="utf-8")
+
+        # Non-flash caches that MUST be preserved
+        (cache_dir / "tailscale").mkdir()
+        (cache_dir / "tailscale" / "tailscale_1.80_riscv64.tgz").write_bytes(b"T" * 512)
+        (cache_dir / "go" / "pkg" / "mod").mkdir(parents=True)
+        (cache_dir / "go" / "pkg" / "mod" / "cache.txt").write_text("go\n", encoding="utf-8")
+        (cache_dir / "rvdk-postgresql-18.7-riscv64.tar.zst").write_bytes(b"G" * 512)
+        (cache_dir / "rvdk-postgresql-18.7-riscv64.tar.zst.sha256").write_text("pg\n", encoding="utf-8")
+        (cache_dir / "notes.txt").write_text("keep\n", encoding="utf-8")
+
+        # Symlink pointing outside cache_dir (must be ignored; external file preserved)
+        outside_file = tmp_path / "outside.img.zst"
+        outside_file.write_bytes(b"E" * 256)
+        (cache_dir / "symlinked-rv2.img.zst").symlink_to(outside_file)
+
+        return cache_dir, outside_file
+
+    def test_purge_all_removes_flash_artifacts_and_preserves_non_flash_caches(self, tmp_path: Path) -> None:
+        cache_dir, outside_file = self._populate_mixed_cache(tmp_path)
+        env = {"RVDK_CACHE_DIR": str(cache_dir)}
+
+        # 1. Dry-run previews without deleting
+        dry = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images --dry-run',
+            env=env,
+        )
+        assert dry.returncode == 0, dry.stderr
+        assert "[DRY-RUN] Would purge" in dry.stdout
+        assert "reclaimable" in dry.stdout
+        assert (cache_dir / "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2").is_file()
+        assert (cache_dir / "p550-usb-stage").is_dir()
+
+        # 2. Actual purge removes all flash images, sidecars, and staging caches
+        run = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images',
+            env=env,
+        )
+        assert run.returncode == 0, run.stderr
+        assert "[OK]" in run.stdout
+        assert "reclaimed" in run.stdout
+
+        for removed in (
+            "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2",
+            "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2.sha256",
+            "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2.part",
+            "Orangepirv2_0.9.0_debian_trixie.img.bz2",
+            "rv2-sd-stage",
+            "rv2-sd-stage.rvdk-stage.sha256",
+            "Orangepirv_1.0.0_debian.img.bz2",
+            "starfive-jh7110-202510-minimal-desktop-wayland.img.zst",
+            "starfive-jh7110-202510-minimal-desktop-wayland.img.bz2",
+            "vf2-custom-test.img.zst",
+            "vf2-lite-202510.img.zst",
+            "vf2lite-202510.img.zst",
+            "sifive-p550-ubuntu-24.04-preinstalled-server-riscv64.img.zst",
+            "ubuntu-24.04-preinstalled-server-riscv64.img.xz",
+            "p550-usb-stage",
+            "p550-usb-stage.rvdk-stage.sha256",
+            "custom-old-riscv.img.xz",
+            "custom-old-riscv.img.xz.sha256.tmp",
+        ):
+            assert not (cache_dir / removed).exists(), f"Expected {removed} to be purged"
+
+        # Cache dir itself, non-flash caches, and symlinked outside file MUST survive
+        assert cache_dir.is_dir()
+        assert (cache_dir / "tailscale" / "tailscale_1.80_riscv64.tgz").is_file()
+        assert (cache_dir / "go" / "pkg" / "mod" / "cache.txt").is_file()
+        assert (cache_dir / "rvdk-postgresql-18.7-riscv64.tar.zst").is_file()
+        assert (cache_dir / "rvdk-postgresql-18.7-riscv64.tar.zst.sha256").is_file()
+        assert (cache_dir / "notes.txt").is_file()
+        assert outside_file.is_file()
+
+        # 3. Second run is strictly idempotent ([SKIP], exit 0)
+        rerun = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images',
+            env=env,
+        )
+        assert rerun.returncode == 0, rerun.stderr
+        assert "[SKIP]" in rerun.stdout
+        assert "No locally cached flash images found" in rerun.stdout
+
+    @pytest.mark.parametrize(
+        "cli_args",
+        [
+            "rv2",
+            "--target rv2",
+            "--target=rv2",
+            "--target orangepi/rv2",
+            "orangepi-rv2",
+        ],
+    )
+    def test_purge_target_rv2_forms_only_purge_rv2_artifacts(self, tmp_path: Path, cli_args: str) -> None:
+        cache_dir, outside_file = self._populate_mixed_cache(tmp_path)
+        env = {"RVDK_CACHE_DIR": str(cache_dir)}
+
+        run = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images {cli_args}',
+            env=env,
+        )
+        assert run.returncode == 0, run.stderr
+        assert "for orangepi/rv2" in run.stdout
+
+        # All RV2 artifacts purged
+        for removed in (
+            "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2",
+            "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2.sha256",
+            "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2.part",
+            "Orangepirv2_0.9.0_debian_trixie.img.bz2",
+            "rv2-sd-stage",
+            "rv2-sd-stage.rvdk-stage.sha256",
+        ):
+            assert not (cache_dir / removed).exists(), f"Expected {removed} to be purged for rv2"
+
+        # All other boards & non-flash caches preserved
+        for kept in (
+            "Orangepirv_1.0.0_debian.img.bz2",
+            "starfive-jh7110-202510-minimal-desktop-wayland.img.zst",
+            "starfive-jh7110-202510-minimal-desktop-wayland.img.bz2",
+            "vf2-custom-test.img.zst",
+            "vf2-lite-202510.img.zst",
+            "sifive-p550-ubuntu-24.04-preinstalled-server-riscv64.img.zst",
+            "ubuntu-24.04-preinstalled-server-riscv64.img.xz",
+            "p550-usb-stage",
+            "p550-usb-stage.rvdk-stage.sha256",
+            "custom-old-riscv.img.xz",
+            "tailscale/tailscale_1.80_riscv64.tgz",
+            "rvdk-postgresql-18.7-riscv64.tar.zst",
+        ):
+            assert (cache_dir / kept).exists(), f"Expected {kept} to be preserved when targeting rv2"
+        assert outside_file.is_file()
+
+        # Idempotent re-run emits [SKIP]
+        rerun = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images {cli_args}',
+            env=env,
+        )
+        assert rerun.returncode == 0, rerun.stderr
+        assert "[SKIP]" in rerun.stdout
+        assert "No locally cached flash images found for orangepi/rv2" in rerun.stdout
+
+    def test_purge_target_specificity_p550_vf2_and_rv_no_cross_board_bleed(self, tmp_path: Path) -> None:
+        cache_dir, _ = self._populate_mixed_cache(tmp_path)
+        env = {"RVDK_CACHE_DIR": str(cache_dir)}
+
+        # 1. Target p550 purges primary, fallback, and uboot_ext4 stage dir/stamp only
+        p550_run = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images --target p550',
+            env=env,
+        )
+        assert p550_run.returncode == 0, p550_run.stderr
+        assert not (cache_dir / "sifive-p550-ubuntu-24.04-preinstalled-server-riscv64.img.zst").exists()
+        assert not (cache_dir / "ubuntu-24.04-preinstalled-server-riscv64.img.xz").exists()
+        assert not (cache_dir / "p550-usb-stage").exists()
+        assert not (cache_dir / "p550-usb-stage.rvdk-stage.sha256").exists()
+        assert (cache_dir / "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2").is_file()
+
+        # 2. Target vf2 purges vf2 primary/fallback/stale while preserving vf2-lite
+        vf2_run = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images vf2',
+            env=env,
+        )
+        assert vf2_run.returncode == 0, vf2_run.stderr
+        assert not (cache_dir / "starfive-jh7110-202510-minimal-desktop-wayland.img.zst").exists()
+        assert not (cache_dir / "starfive-jh7110-202510-minimal-desktop-wayland.img.bz2").exists()
+        assert not (cache_dir / "vf2-custom-test.img.zst").exists()
+        assert (cache_dir / "vf2-lite-202510.img.zst").is_file()
+        assert (cache_dir / "vf2lite-202510.img.zst").is_file()
+
+        # 3. Target orangepi/rv purges Orangepirv_* while preserving Orangepirv2_*
+        rv_run = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images --target rv',
+            env=env,
+        )
+        assert rv_run.returncode == 0, rv_run.stderr
+        assert not (cache_dir / "Orangepirv_1.0.0_debian.img.bz2").exists()
+        assert (cache_dir / "Orangepirv2_1.0.0_debian_trixie_minimal_linux6.6.63-v3.img.bz2").is_file()
+
+    def test_purge_cli_validation_help_and_unsafe_cache_dir_interlock(self, tmp_path: Path) -> None:
+        missing_cache = tmp_path / "does_not_exist" / "cache"
+        env = {"RVDK_CACHE_DIR": str(missing_cache)}
+
+        # Help works without touching filesystem
+        help_run = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images --help',
+            env=env,
+        )
+        assert help_run.returncode == 0, help_run.stderr
+        assert "--target <board>" in help_run.stdout
+
+        # Missing cache dir with valid target exits 0 with [SKIP]
+        empty_run = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images --target rv2',
+            env=env,
+        )
+        assert empty_run.returncode == 0, empty_run.stderr
+        assert "[SKIP]" in empty_run.stdout
+
+        # Unknown board fails fast even when cache dir does not exist
+        bad_board = _run_bash(
+            f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images --target nonexistent-board',
+            env=env,
+        )
+        assert bad_board.returncode != 0
+        assert "Unknown board 'nonexistent-board'" in bad_board.stderr
+
+        # Missing --target argument, duplicate target, and unknown flag all fail fast
+        for bad_args in ("--target", "--target=", "--target --dry-run", "rv2 --target vf2", "rv2 vf2", "--bogus"):
+            proc = _run_bash(
+                f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images {bad_args}',
+                env=env,
+            )
+            assert proc.returncode != 0, f"Expected failure for args: {bad_args}"
+
+        # Unsafe RVDK_CACHE_DIR values fail closed via rvdk_assert_safe_managed_dir
+        symlink_cache = tmp_path / "symlink_cache"
+        real_dir = tmp_path / "real_cache"
+        real_dir.mkdir()
+        symlink_cache.symlink_to(real_dir)
+        for bad_cache in ("/", "/tmp", "relative/cache", str(symlink_cache)):
+            bad_env_run = _run_bash(
+                f'bash "{REPO_ROOT}/bootstrap.sh" flash purge-cached-images',
+                env={"RVDK_CACHE_DIR": bad_cache},
+            )
+            assert bad_env_run.returncode != 0, f"Unsafe RVDK_CACHE_DIR={bad_cache!r} was not rejected"
+            assert "Unsafe RVDK_CACHE_DIR" in bad_env_run.stderr
