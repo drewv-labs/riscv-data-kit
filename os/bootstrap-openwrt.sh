@@ -17,6 +17,7 @@ set -Eeuo pipefail
 TARGET_USER=""
 TARGET_HOSTNAME=""
 NOPASSWD_SUDO="false"
+PROMPT_PASSWORD="auto"   # auto (prompt if no SSH authorized_keys) | true | false
 SKIP_NET_GUARD="false"
 if [[ "${RVDK_SKIP_NET_GUARD:-0}" == "1" || "${RVDK_SKIP_NET_GUARD:-false}" == "true" ]]; then
     SKIP_NET_GUARD="true"
@@ -214,6 +215,8 @@ Options:
   -H, --hostname <hostname>   RFC-1123 system hostname to persist via OpenWrt UCI
   -u, --user <username>       Optional non-root operator account (requires shadow-useradd)
   -n, --nopasswd              Enable passwordless sudo if sudo is installed
+      --prompt-password       Always prompt for password via /dev/tty on user creation
+      --no-prompt-password    Keep password locked on user creation (alias: --lock-password)
       --keep-mirrors          Preserve existing OpenWrt package, dnsmasq & NTP mirror configs
       --skip-net-guard        Skip IPv4 IP-Options Prerouting Drop Guard (ip hdrlength > 20B) & MPTCP Lockdown
       --no-apt-update         Ignored on OpenWrt (compatibility flag)
@@ -238,7 +241,11 @@ while [[ $# -gt 0 ]]; do
             SKIP_NET_GUARD="true"
             export RVDK_SKIP_NET_GUARD="1"
             shift ;;
-        --prompt-password|--debloat-only|--keep-gui|--skip-locale|--no-apt-update|--skip-apt-update)
+        --prompt-password)
+            PROMPT_PASSWORD="true"; shift ;;
+        --no-prompt-password|--lock-password)
+            PROMPT_PASSWORD="false"; shift ;;
+        --debloat-only|--keep-gui|--skip-locale|--no-apt-update|--skip-apt-update)
             shift ;;
         --noprogbar|--no-progbar)
             export RVDK_NO_PROGBAR="1"; shift ;;
@@ -373,15 +380,20 @@ if [[ -x /etc/init.d/sysntpd ]]; then
     fi
 fi
 
-# 1. Optional Operator User, SSH Keys & Sudoers (when shadow-useradd / sudo are installed)
+# 1. Optional Operator User, SSH Keys, Password Policy & Sudoers (when shadow-useradd / sudo are installed)
+_rvdk_has_controlling_tty() {
+    (: < /dev/tty) 2>/dev/null
+}
+
 rvdk_prog 20 "Checking OpenWrt user & sudoers (${TARGET_USER:-root})..."
 if [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]]; then
+    USER_CREATED="false"
     if id -u "$TARGET_USER" >/dev/null 2>&1; then
         log_skip "User '${TARGET_USER}' already exists"
     elif command -v useradd >/dev/null 2>&1; then
         mkdir -p /home
         useradd -m -s /bin/ash "$TARGET_USER"
-        passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
+        USER_CREATED="true"
         log_ok "Created user '${TARGET_USER}'"
     else
         log_warn "Skipping user creation for '${TARGET_USER}' (OpenWrt uses root by default; install 'shadow-useradd' if non-root accounts are needed)"
@@ -391,7 +403,9 @@ if [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]]; then
         USER_HOME="/home/${TARGET_USER}"
         if [[ -d "$USER_HOME" && ! -s "${USER_HOME}/.ssh/authorized_keys" ]]; then
             SRC_KEYS=""
-            if [[ -s /etc/dropbear/authorized_keys ]]; then
+            if [[ -n "${REAL_HOME:-}" && -s "${REAL_HOME}/.ssh/authorized_keys" ]]; then
+                SRC_KEYS="${REAL_HOME}/.ssh/authorized_keys"
+            elif [[ -s /etc/dropbear/authorized_keys ]]; then
                 SRC_KEYS="/etc/dropbear/authorized_keys"
             elif [[ -s /root/.ssh/authorized_keys ]]; then
                 SRC_KEYS="/root/.ssh/authorized_keys"
@@ -403,6 +417,41 @@ if [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]]; then
                 chmod 0600 "${USER_HOME}/.ssh/authorized_keys"
                 chown -R "${TARGET_USER}:${TARGET_USER}" "${USER_HOME}/.ssh" 2>/dev/null || chown -R "${TARGET_USER}" "${USER_HOME}/.ssh" 2>/dev/null || true
                 log_ok "Seeded ${USER_HOME}/.ssh/authorized_keys from ${SRC_KEYS}"
+            fi
+        fi
+
+        if [[ "$USER_CREATED" == "true" ]]; then
+            HAS_AUTH_KEYS="false"
+            [[ -s "${USER_HOME}/.ssh/authorized_keys" ]] && HAS_AUTH_KEYS="true"
+
+            SHOULD_PROMPT_PW="false"
+            if [[ "$PROMPT_PASSWORD" == "true" ]]; then
+                SHOULD_PROMPT_PW="true"
+            elif [[ "$PROMPT_PASSWORD" == "auto" && "$HAS_AUTH_KEYS" != "true" ]]; then
+                SHOULD_PROMPT_PW="true"
+            fi
+
+            if [[ "$SHOULD_PROMPT_PW" == "true" ]] && command -v passwd >/dev/null 2>&1; then
+                if _rvdk_has_controlling_tty; then
+                    if [[ "$HAS_AUTH_KEYS" != "true" ]]; then
+                        log_info "No SSH authorized_keys found for '${TARGET_USER}'; set a login password:"
+                    else
+                        log_info "Set a login password for '${TARGET_USER}':"
+                    fi
+                    if passwd "$TARGET_USER" < /dev/tty; then
+                        log_ok "Configured login password for '${TARGET_USER}'"
+                    else
+                        passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
+                        log_warn "Password prompt for '${TARGET_USER}' did not complete; password remains locked"
+                    fi
+                else
+                    passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
+                    if [[ "$HAS_AUTH_KEYS" != "true" ]]; then
+                        log_warn "No controlling TTY and no SSH authorized_keys for '${TARGET_USER}'; password locked"
+                    fi
+                fi
+            else
+                passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
             fi
         fi
 

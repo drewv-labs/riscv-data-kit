@@ -56,7 +56,7 @@ if [[ $# -gt 0 ]]; then
     done
     if [[ "$NEED_ROOT" == "true" ]]; then
         case "$1" in
-            flash|boards/*/flash-*.sh|boards/*/flash-*)
+            flash|ssh-install|boards/*/flash-*.sh|boards/*/flash-*)
                 NEED_ROOT="false"
                 ;;
             kit)
@@ -332,6 +332,7 @@ Core Commands:
   storage <subcmd> [...]   Live LVM capacity manager (`status`, `grow`, `shrink`, `autotune`)
   quirk <name|list> [...]  Toggle board-specific hardware quirks (`boards/<board>/quirks/`)
   flash <board> <medium>   Flash removable media on macOS/Linux (e.g. `rvdk flash p550 usb 4`, `rvdk flash p4 sd 4`)
+  ssh-install [dir] <dst>  Push local RVDK checkout/engine over SSH & install CLI on target node
   postgresql               Install or build PostgreSQL 18.7 io_uring (`postgresql/19-0-base` for PG 19 defaults)
   mods/<mod>               Converge storage/network mod (`nvme-4kn`, `btrfs-raid`, `mosquitto`, `ntfy`, `nfs-vault`, `tailscale`)
   utils/purge-user.sh      Migrate state & purge factory default user account
@@ -342,7 +343,8 @@ Day-0 / OS / BSP Stage Flags:
   -u, --user <username>    POSIX operator username (OS stage)
   -H, --hostname <name>    RFC-1123 system hostname (OS stage)
   -n, --nopasswd           Passwordless sudo for --user (OS stage)
-      --prompt-password    Prompt for password on user creation (OS stage)
+      --prompt-password    Always prompt for password on user creation (default: auto if no SSH keys)
+      --no-prompt-password Lock password on user creation without prompting (alias: --lock-password)
       --debloat-only       Execute headless target, snapd & GUI purge only (OS stage)
       --keep-gui           Preserve graphical target & desktop packages (OS stage)
       --keep-mirrors       Preserve existing APT/NTP/registry mirror configs (OS/BSP stage)
@@ -470,6 +472,14 @@ if [[ "${1:-}" == "flash" ]]; then
         exec bash "$FLASH_LIB" list
     fi
     exec bash "$FLASH_LIB" "$@"
+fi
+
+# 2.1b `rvdk ssh-install [<local_dir>] <user@host> [options]` (Host macOS/Linux SSH Engine Push)
+if [[ "${1:-}" == "ssh-install" ]]; then
+    shift
+    SSH_INSTALL_SCRIPT="${LOCAL_ROOT}/utils/ssh-install.sh"
+    [[ ! -f "$SSH_INSTALL_SCRIPT" ]] && log_fatal "SSH installer script not found: ${SSH_INSTALL_SCRIPT}"
+    exec bash "$SSH_INSTALL_SCRIPT" --default-src "$LOCAL_ROOT" "$@"
 fi
 
 # 2.2 `rvdk kit [status|--refresh|--env|--json]`
@@ -828,7 +838,7 @@ while [[ $# -gt 0 ]]; do
                 FORWARD_ARGS+=("$1")
             fi
             shift ;;
-        --prompt-password|--debloat-only|--keep-gui|--skip-locale)
+        --prompt-password|--no-prompt-password|--lock-password|--debloat-only|--keep-gui|--skip-locale)
             if [[ "$IS_CORE_STAGE" == "true" ]]; then
                 OS_STAGE_ARGS+=("$1")
             else

@@ -758,6 +758,135 @@ exec "{real_uname}" "$@"
         assert head_after_sha == commit1
 
 
+    def test_install_cli_sparse_partial_clone_excludes_tests(self, tmp_path: Path) -> None:
+        """curl | sudo bash installs and updates must omit tests/ blobs and working tree."""
+        upstream = tmp_path / "upstream"
+        upstream.mkdir()
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "ci@rvdk.drewv-labs.dev",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "ci@rvdk.drewv-labs.dev",
+        }
+        subprocess.run(["git", "init", "-b", "main", str(upstream)], check=True, capture_output=True, env=git_env)
+        subprocess.run(
+            ["git", "-C", str(upstream), "config", "uploadpack.allowFilter", "true"],
+            check=True,
+            capture_output=True,
+            env=git_env,
+        )
+        (upstream / "lib").mkdir()
+        (upstream / "tests").mkdir()
+        (upstream / "bootstrap.sh").write_text("#!/usr/bin/env bash\necho v1\n", encoding="utf-8")
+        (upstream / "bootstrap.sh").chmod(0o755)
+        (upstream / "install-cli.sh").write_text("#!/usr/bin/env bash\necho install\n", encoding="utf-8")
+        (upstream / "install-cli.sh").chmod(0o755)
+        (upstream / "lib" / "common.sh").write_text("# lib\n", encoding="utf-8")
+        (upstream / "lib" / "common.sh").chmod(0o755)
+        (upstream / "tests" / "heavy_fixture.py").write_text("X = '" + ("A" * 2048) + "'\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(upstream), "add", "."], check=True, capture_output=True, env=git_env)
+        subprocess.run(["git", "-C", str(upstream), "commit", "-m", "v1"], check=True, capture_output=True, env=git_env)
+        subprocess.run(["git", "-C", str(upstream), "tag", "v1.0.0"], check=True, capture_output=True, env=git_env)
+        tests_blob_v1 = subprocess.run(
+            ["git", "-C", str(upstream), "rev-parse", "HEAD:tests/heavy_fixture.py"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=git_env,
+        ).stdout.strip()
+
+        install_src = (REPO_ROOT / "install-cli.sh").read_text(encoding="utf-8")
+        bin_dir_out = tmp_path / "local_bin"
+        bin_dir_out.mkdir()
+        patched_src = (
+            install_src.replace("if [[ $EUID -ne 0 ]]; then", "if false; then", 1)
+            .replace('SYS_ETC_DIR="/etc/rvdk"', f'SYS_ETC_DIR="{tmp_path / "etc" / "rvdk"}"', 1)
+            .replace("/usr/local/bin/rvdk", str(bin_dir_out / "rvdk"))
+            .replace("/usr/local/bin", str(bin_dir_out))
+            .replace("/usr/bin/rvdk", str(bin_dir_out / "rvdk_usr"))
+            .replace("chown -R", "true # chown -R")
+            .replace('if [[ "$(uname -s)" == "Linux" ]]; then', "if false; then")
+        )
+        engine_dir = tmp_path / "opt" / "rvdk"
+        env = {
+            "PATH": os.environ["PATH"],
+            "RVDK_CACHE_DIR": str(tmp_path / "var" / "cache" / "rvdk"),
+            "RVDK_ENGINE_DIR": str(engine_dir),
+            "RVDK_REPO_URL": f"file://{upstream}",
+            "RVDK_NO_PROGBAR": "1",
+        }
+
+        # 1. Fresh piped install (curl | sudo bash) excludes tests/ working tree and blobs
+        p1 = subprocess.run(
+            [BASH_BIN, "-s", "--", "--quiet"],
+            input=patched_src,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert p1.returncode == 0, f"stdout={p1.stdout}\nstderr={p1.stderr}"
+        assert (engine_dir / "bootstrap.sh").is_file()
+        assert (engine_dir / "lib" / "common.sh").is_file()
+        assert not (engine_dir / "tests").exists()
+        missing_v1 = subprocess.run(
+            ["git", "-C", str(engine_dir), "rev-list", "--objects", "--all", "--missing=print"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert f"?{tests_blob_v1}" in missing_v1
+
+        # 2. Fresh --ref clone also excludes tests/ working tree and blobs
+        ref_engine = tmp_path / "opt" / "rvdk_ref"
+        p_ref = subprocess.run(
+            [BASH_BIN, "-s", "--", "--quiet", "--ref", "v1.0.0"],
+            input=patched_src,
+            env={**env, "RVDK_ENGINE_DIR": str(ref_engine)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert p_ref.returncode == 0, f"stdout={p_ref.stdout}\nstderr={p_ref.stderr}"
+        assert (ref_engine / "bootstrap.sh").is_file()
+        assert not (ref_engine / "tests").exists()
+        missing_ref = subprocess.run(
+            ["git", "-C", str(ref_engine), "rev-list", "--objects", "--all", "--missing=print"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert f"?{tests_blob_v1}" in missing_ref
+
+        # 3. Existing full clone with tests/ checked out is pruned cleanly on update
+        legacy_engine = tmp_path / "opt" / "rvdk_legacy"
+        subprocess.run(
+            ["git", "clone", "--branch", "main", f"file://{upstream}", str(legacy_engine), "-q"],
+            check=True,
+            capture_output=True,
+            env=git_env,
+        )
+        assert (legacy_engine / "tests" / "heavy_fixture.py").is_file()
+        p_upd = subprocess.run(
+            [BASH_BIN, "-s", "--", "--quiet"],
+            input=patched_src,
+            env={**env, "RVDK_ENGINE_DIR": str(legacy_engine)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert p_upd.returncode == 0, f"stdout={p_upd.stdout}\nstderr={p_upd.stderr}"
+        assert not (legacy_engine / "tests").exists()
+        status_legacy = subprocess.run(
+            ["git", "-C", str(legacy_engine), "status", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        assert status_legacy == ""
+
+
 class TestStorageAutotuneGrantCap:
     def test_autotune_awk_caps_last_hungry_grant_at_want_i(self) -> None:
         storage_text = (REPO_ROOT / "utils" / "storage.sh").read_text(encoding="utf-8")

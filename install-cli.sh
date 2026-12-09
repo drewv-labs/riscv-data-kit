@@ -41,10 +41,12 @@ Usage:
   curl -fsSL https://rvdk.drewv-labs.dev/install-cli.sh | sudo bash [-s -- --quiet]
 
 Options:
-  -q, --quiet             Suppress post-install banner
-      --branch <branch>   Track a specific git branch (default: main)
-      --ref <tag|commit>  Pin engine checkout to an immutable tag or commit SHA
-  -h, --help              Show this help message and exit
+  -q, --quiet               Suppress post-install banner
+      --branch <branch>     Track a specific git branch (default: main)
+      --ref <tag|commit>    Pin engine checkout to an immutable tag or commit SHA
+      --from-local <dir>    Stage engine directly from a local directory (offline / ssh-install)
+      --version-label <id>  Record version/commit label when installing from a non-git local dir
+  -h, --help                Show this help message and exit
 EOF
         exit 0
     fi
@@ -183,6 +185,8 @@ ENGINE_PARENT="$(dirname "$ENGINE_DIR")"
 REPO_URL="${RVDK_REPO_URL:-https://github.com/drewv-labs/riscv-data-kit.git}"
 REPO_BRANCH="${RVDK_BRANCH:-main}"
 REPO_REF="${RVDK_REF:-}"
+LOCAL_SRC_DIR=""
+VERSION_LABEL=""
 QUIET_MODE="false"
 
 while [[ $# -gt 0 ]]; do
@@ -211,6 +215,26 @@ while [[ $# -gt 0 ]]; do
             [[ -n "$REPO_REF" ]] || log_fatal "Option '--ref' requires a tag or commit SHA."
             shift
             ;;
+        --from-local)
+            [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '--from-local' requires a directory path."
+            LOCAL_SRC_DIR="$2"
+            shift 2
+            ;;
+        --from-local=*)
+            LOCAL_SRC_DIR="${1#*=}"
+            [[ -n "$LOCAL_SRC_DIR" ]] || log_fatal "Option '--from-local' requires a directory path."
+            shift
+            ;;
+        --version-label)
+            [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '--version-label' requires a version string."
+            VERSION_LABEL="$2"
+            shift 2
+            ;;
+        --version-label=*)
+            VERSION_LABEL="${1#*=}"
+            [[ -n "$VERSION_LABEL" ]] || log_fatal "Option '--version-label' requires a version string."
+            shift
+            ;;
         *)
             log_fatal "Unknown argument: $1 (try --help)"
             ;;
@@ -222,6 +246,18 @@ if [[ ! "$REPO_BRANCH" =~ ^[a-zA-Z0-9._/-]+$ || "$REPO_BRANCH" == -* || "$REPO_B
 fi
 if [[ -n "$REPO_REF" ]] && [[ ! "$REPO_REF" =~ ^[a-zA-Z0-9._/-]+$ || "$REPO_REF" == -* || "$REPO_REF" == *".."* ]]; then
     log_fatal "Invalid --ref value: '${REPO_REF}'."
+fi
+if [[ -n "$VERSION_LABEL" && ! "$VERSION_LABEL" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    log_fatal "Invalid --version-label value: '${VERSION_LABEL}'."
+fi
+if [[ -n "$LOCAL_SRC_DIR" ]]; then
+    if [[ ! -d "$LOCAL_SRC_DIR" || -L "$LOCAL_SRC_DIR" ]]; then
+        log_fatal "Invalid --from-local directory (missing or symlink): '${LOCAL_SRC_DIR}'."
+    fi
+    LOCAL_SRC_DIR="$(cd "$LOCAL_SRC_DIR" && pwd)"
+    if [[ ! -f "${LOCAL_SRC_DIR}/bootstrap.sh" || ! -f "${LOCAL_SRC_DIR}/install-cli.sh" || ! -f "${LOCAL_SRC_DIR}/lib/common.sh" ]]; then
+        log_fatal "--from-local directory '${LOCAL_SRC_DIR}' is missing RVDK engine entrypoints."
+    fi
 fi
 
 # 0. Recover cold-RTC clocks (< 2026-01-01 floor) on batteryless Linux SBCs
@@ -299,7 +335,7 @@ if [[ -f /etc/openwrt_release ]] && command -v git >/dev/null 2>&1 && [[ ! -x /u
     NEED_GIT_HTTP="true"
 fi
 
-if ! command -v bash >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || [[ "$NEED_GIT_HTTP" == "true" ]]; then
+if [[ -z "$LOCAL_SRC_DIR" ]] && { ! command -v bash >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || [[ "$NEED_GIT_HTTP" == "true" ]]; }; then
     normalize_pkg_mirrors_early
     if command -v apt-get >/dev/null 2>&1; then
         log_info "Installing bash, git, and curl prerequisites (APT)..."
@@ -329,15 +365,72 @@ else
     chmod 0755 "$CACHE_DIR" 2>/dev/null || true
 fi
 
-if [[ -n "$REPO_REF" ]]; then
+_rvdk_configure_sparse_checkout() {
+    local repo_dir="$1"
+    git -C "$repo_dir" config core.sparseCheckout true
+    git -C "$repo_dir" config core.sparseCheckoutCone false
+    mkdir -p "${repo_dir}/.git/info"
+    printf '/*\n!/tests/\n' > "${repo_dir}/.git/info/sparse-checkout"
+}
+
+_rvdk_clone_engine_sparse() {
+    local repo_url="$1"
+    local engine_dir="$2"
+    local repo_branch="${3:-}"
+    local clone_help=""
+    local -a clone_opts
+    clone_opts=(--no-checkout)
+    clone_help="$(git clone -h 2>&1 || true)"
+    if [[ "$clone_help" == *"--filter"* || "$clone_help" == *"--[no-]filter"* ]]; then
+        clone_opts=(--filter=blob:none --no-checkout)
+    fi
+    if [[ -n "$repo_branch" ]]; then
+        clone_opts+=(--branch "$repo_branch")
+    fi
+    rm -rf "$engine_dir"
+    git clone "${clone_opts[@]}" "$repo_url" "$engine_dir" -q
+    _rvdk_configure_sparse_checkout "$engine_dir"
+}
+
+if [[ -n "$LOCAL_SRC_DIR" ]]; then
+    if [[ "$LOCAL_SRC_DIR" != "$ENGINE_DIR" ]]; then
+        log_info "Staging local RVDK engine from ${LOCAL_SRC_DIR} -> ${ENGINE_DIR}..."
+        STAGE_DIR="$(mktemp -d "${ENGINE_PARENT}/.engine-stage.XXXXXX")"
+        if ! cp -a "${LOCAL_SRC_DIR}/." "$STAGE_DIR"; then
+            rm -rf "$STAGE_DIR" 2>/dev/null || true
+            log_fatal "Failed to copy local RVDK engine from '${LOCAL_SRC_DIR}'."
+        fi
+        if [[ -n "$VERSION_LABEL" ]]; then
+            printf '%s\n' "$VERSION_LABEL" > "${STAGE_DIR}/.rvdk-version"
+        fi
+        chown -R 0:0 "$STAGE_DIR" 2>/dev/null || true
+        chmod -R a+rX "$STAGE_DIR" 2>/dev/null || true
+        chmod 0755 "$STAGE_DIR"
+        OLD_ENGINE_DIR=""
+        if [[ -e "$ENGINE_DIR" ]]; then
+            OLD_ENGINE_DIR="$(mktemp -d "${ENGINE_PARENT}/.engine-old.XXXXXX")"
+            rmdir "$OLD_ENGINE_DIR"
+            mv "$ENGINE_DIR" "$OLD_ENGINE_DIR"
+        fi
+        if mv "$STAGE_DIR" "$ENGINE_DIR"; then
+            [[ -n "$OLD_ENGINE_DIR" ]] && rm -rf "$OLD_ENGINE_DIR"
+        else
+            [[ -n "$OLD_ENGINE_DIR" && ! -e "$ENGINE_DIR" ]] && mv "$OLD_ENGINE_DIR" "$ENGINE_DIR" 2>/dev/null || true
+            rm -rf "$STAGE_DIR" 2>/dev/null || true
+            log_fatal "Failed to atomically install staged RVDK engine into ${ENGINE_DIR}."
+        fi
+    elif [[ -n "$VERSION_LABEL" ]]; then
+        printf '%s\n' "$VERSION_LABEL" > "${ENGINE_DIR}/.rvdk-version"
+    fi
+elif [[ -n "$REPO_REF" ]]; then
     if [[ -d "${ENGINE_DIR}/.git" ]]; then
         log_info "Pinning RVDK engine in ${ENGINE_DIR} to ref '${REPO_REF}'..."
         chown -R 0:0 "$ENGINE_DIR" 2>/dev/null || true
         git -C "$ENGINE_DIR" fetch --tags origin "$REPO_REF" -q 2>/dev/null || git -C "$ENGINE_DIR" fetch --tags origin -q
+        _rvdk_configure_sparse_checkout "$ENGINE_DIR"
     else
         log_info "Cloning ${REPO_URL} into ${ENGINE_DIR} (pinned ref '${REPO_REF}')..."
-        rm -rf "$ENGINE_DIR"
-        git clone "$REPO_URL" "$ENGINE_DIR" -q
+        _rvdk_clone_engine_sparse "$REPO_URL" "$ENGINE_DIR"
         git -C "$ENGINE_DIR" fetch --tags origin "$REPO_REF" -q 2>/dev/null || true
     fi
     if git -C "$ENGINE_DIR" rev-parse --verify "${REPO_REF}^{commit}" >/dev/null 2>&1; then
@@ -349,11 +442,12 @@ elif [[ -d "${ENGINE_DIR}/.git" ]]; then
     log_info "Updating RVDK engine in ${ENGINE_DIR} (${REPO_BRANCH})..."
     chown -R 0:0 "$ENGINE_DIR" 2>/dev/null || true
     git -C "$ENGINE_DIR" fetch origin "$REPO_BRANCH" -q
+    _rvdk_configure_sparse_checkout "$ENGINE_DIR"
     git -C "$ENGINE_DIR" reset --hard "origin/${REPO_BRANCH}" -q
 else
     log_info "Cloning ${REPO_URL} into ${ENGINE_DIR}..."
-    rm -rf "$ENGINE_DIR"
-    git clone --branch "$REPO_BRANCH" "$REPO_URL" "$ENGINE_DIR" -q
+    _rvdk_clone_engine_sparse "$REPO_URL" "$ENGINE_DIR" "$REPO_BRANCH"
+    git -C "$ENGINE_DIR" checkout -q "$REPO_BRANCH"
 fi
 
 chown -R 0:0 "$ENGINE_DIR" 2>/dev/null || true
@@ -411,7 +505,11 @@ if [[ "$(uname -s)" == "Linux" && -d /usr/bin ]]; then
         LINKED_PATHS="/usr/bin/rvdk & /usr/local/bin/rvdk"
     fi
 fi
-COMMIT_SHA="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || echo "main")"
+COMMIT_SHA="$(git -C "$ENGINE_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+if [[ -z "$COMMIT_SHA" && -r "${ENGINE_DIR}/.rvdk-version" ]]; then
+    COMMIT_SHA="$(head -n 1 "${ENGINE_DIR}/.rvdk-version" 2>/dev/null | tr -d '\r\n' || true)"
+fi
+[[ -z "$COMMIT_SHA" ]] && COMMIT_SHA="main"
 log_ok "Linked ${LINKED_PATHS} -> ${ENGINE_DIR}/bootstrap.sh (${COMMIT_SHA})"
 
 if [[ "$QUIET_MODE" == "false" ]]; then

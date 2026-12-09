@@ -30,7 +30,7 @@ NOPASSWD_SUDO="false"
 DEBLOAT_ONLY="false"
 KEEP_GUI="false"
 FIX_LOCALE="true"
-PROMPT_PASSWORD="false"
+PROMPT_PASSWORD="auto"   # auto (prompt if no SSH authorized_keys) | true | false
 SKIP_NET_GUARD="false"
 if [[ "${RVDK_SKIP_NET_GUARD:-0}" == "1" || "${RVDK_SKIP_NET_GUARD:-false}" == "true" ]]; then
     SKIP_NET_GUARD="true"
@@ -196,7 +196,8 @@ Options:
   -u, --user <username>       POSIX operator username to create or converge
   -H, --hostname <hostname>   RFC-1123 system hostname to configure
   -n, --nopasswd              Enable passwordless sudo (NOPASSWD) for --user
-      --prompt-password       Interactively set a password via /dev/tty on user creation
+      --prompt-password       Always prompt for password via /dev/tty on user creation
+      --no-prompt-password    Keep password locked on user creation (alias: --lock-password)
       --debloat-only          Execute headless target, snapd & GUI purge, then exit
       --keep-gui              Preserve graphical target, snapd & desktop packages
       --keep-mirrors          Preserve existing APT/NTP/registry mirror configs
@@ -234,6 +235,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --prompt-password)
             PROMPT_PASSWORD="true"
+            shift
+            ;;
+        --no-prompt-password|--lock-password)
+            PROMPT_PASSWORD="false"
             shift
             ;;
         --debloat-only)
@@ -883,26 +888,31 @@ if [[ "$FIX_LOCALE" == "true" ]]; then
 fi
 
 # ==============================================================================
-# 1. NON-INTERACTIVE USER, SSH KEYS, GROUPS & NOPASSWD SUDO PROVISIONING
+# 1. USER, SSH KEYS, PASSWORD POLICY, GROUPS & NOPASSWD SUDO PROVISIONING
 # ==============================================================================
+_rvdk_has_controlling_tty() {
+    # On Linux, /dev/tty is mode 0666 so `-r /dev/tty` is true even without a
+    # controlling terminal (cron, CI, `ssh -T`). Probing an open in a subshell
+    # fails cleanly with ENXIO when no TTY is attached.
+    (: < /dev/tty) 2>/dev/null
+}
+
 rvdk_prog 20 "Converging user & sudoers (${TARGET_USER:-skip})..."
 if [[ -n "$TARGET_USER" ]]; then
     log_info "Processing user configuration for '${TARGET_USER}'..."
+    USER_CREATED="false"
 
     if id -u "$TARGET_USER" >/dev/null 2>&1; then
         log_skip "User '${TARGET_USER}' already exists"
     else
-        log_info "Creating headless operator user '${TARGET_USER}'..."
+        log_info "Creating operator user '${TARGET_USER}'..."
         useradd -m -s /bin/bash "$TARGET_USER"
-        if [[ "$PROMPT_PASSWORD" == "true" && -r /dev/tty ]]; then
-            passwd "$TARGET_USER" < /dev/tty
-        else
-            passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
-        fi
+        USER_CREATED="true"
         log_ok "Created user '${TARGET_USER}'"
     fi
 
-    # Inherit SSH authorized_keys from invoking sudo user or root if target has none
+    # Inherit SSH authorized_keys from invoking sudo user or root before deciding
+    # password state so key-seeded headless bringups stay non-interactive.
     TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || echo "/home/${TARGET_USER}")"
     TARGET_GRP="$(id -gn "$TARGET_USER" 2>/dev/null || echo "$TARGET_USER")"
     if [[ -d "$TARGET_HOME" && ! -s "${TARGET_HOME}/.ssh/authorized_keys" ]]; then
@@ -916,6 +926,48 @@ if [[ -n "$TARGET_USER" ]]; then
             install -d -m 0700 -o "$TARGET_USER" -g "$TARGET_GRP" "${TARGET_HOME}/.ssh"
             install -m 0600 -o "$TARGET_USER" -g "$TARGET_GRP" "$SRC_AUTH_KEYS" "${TARGET_HOME}/.ssh/authorized_keys"
             log_ok "Seeded ${TARGET_HOME}/.ssh/authorized_keys from ${SRC_AUTH_KEYS}"
+        fi
+    fi
+
+    if [[ "$USER_CREATED" == "true" ]]; then
+        HAS_AUTH_KEYS="false"
+        [[ -s "${TARGET_HOME}/.ssh/authorized_keys" ]] && HAS_AUTH_KEYS="true"
+
+        SHOULD_PROMPT_PW="false"
+        if [[ "$PROMPT_PASSWORD" == "true" ]]; then
+            SHOULD_PROMPT_PW="true"
+        elif [[ "$PROMPT_PASSWORD" == "auto" && "$HAS_AUTH_KEYS" != "true" ]]; then
+            SHOULD_PROMPT_PW="true"
+        fi
+
+        if [[ "$SHOULD_PROMPT_PW" == "true" ]]; then
+            if _rvdk_has_controlling_tty; then
+                if [[ "$HAS_AUTH_KEYS" != "true" ]]; then
+                    log_info "No SSH authorized_keys found for '${TARGET_USER}'; set a login password:"
+                else
+                    log_info "Set a login password for '${TARGET_USER}':"
+                fi
+                if passwd "$TARGET_USER" < /dev/tty; then
+                    log_ok "Configured login password for '${TARGET_USER}'"
+                else
+                    passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
+                    log_warn "Password prompt for '${TARGET_USER}' did not complete; password remains locked (run 'sudo passwd ${TARGET_USER}' or install ~/.ssh/authorized_keys before logging in)"
+                fi
+            else
+                passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
+                if [[ "$HAS_AUTH_KEYS" != "true" ]]; then
+                    log_warn "No controlling TTY and no SSH authorized_keys for '${TARGET_USER}'; password locked (run 'sudo passwd ${TARGET_USER}' or install ~/.ssh/authorized_keys before logging in)"
+                else
+                    log_skip "No controlling TTY for --prompt-password; keeping '${TARGET_USER}' password locked (SSH keys present)"
+                fi
+            fi
+        else
+            passwd -l "$TARGET_USER" >/dev/null 2>&1 || true
+            if [[ "$HAS_AUTH_KEYS" == "true" ]]; then
+                log_skip "SSH authorized_keys present for '${TARGET_USER}'; keeping password locked for key-only auth"
+            else
+                log_ok "Locked password for headless user '${TARGET_USER}' (--no-prompt-password)"
+            fi
         fi
     fi
 

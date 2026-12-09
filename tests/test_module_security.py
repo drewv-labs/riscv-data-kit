@@ -1610,3 +1610,428 @@ rvdk_sudo_preserve true
         assert "RVDK_TUNE" in sudo_line
         for var in steering_vars:
             assert var not in sudo_line, f"Steering var {var} leaked into sudo args: {sudo_line}"
+
+
+class TestBootstrapAptUserPasswordPolicy:
+    """Verify Option-2 user password policy: prompt on TTY only when no SSH keys exist."""
+
+    def _extract_user_section(self) -> str:
+        apt_text = (REPO_ROOT / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
+        match = re.search(
+            r"(?ms)^# 1\. USER, SSH KEYS, PASSWORD POLICY, GROUPS & NOPASSWD SUDO PROVISIONING.*?^(?=# =+\n# 2\. HOSTNAME CONFIGURATION)",
+            apt_text,
+        )
+        assert match is not None, "Could not locate section 1 user provisioning block in os/bootstrap-apt.sh"
+        return match.group(0)
+
+    def _run_user_section(
+        self,
+        tmp_path: Path,
+        *,
+        prompt_mode: str,
+        seed_caller_keys: bool,
+        with_tty: bool,
+        user_exists: bool = False,
+        passwd_rc: int = 0,
+    ) -> tuple[int, str, list[str], Path]:
+        import fcntl
+        import pty
+        import termios
+
+        root_dir = tmp_path / "root"
+        bin_dir = tmp_path / "bin"
+        caller_home = root_dir / "home" / "factory"
+        target_home = root_dir / "home" / "operator"
+        caller_home.mkdir(parents=True)
+        if user_exists:
+            target_home.mkdir(parents=True)
+        if seed_caller_keys:
+            (caller_home / ".ssh").mkdir(parents=True, exist_ok=True)
+            (caller_home / ".ssh" / "authorized_keys").write_text(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly operator@host\n",
+                encoding="utf-8",
+            )
+
+        passwd_log = tmp_path / "passwd.log"
+        created_flag = tmp_path / "user.created"
+        if user_exists:
+            created_flag.write_text("1\n", encoding="utf-8")
+
+        _write_exe(
+            bin_dir / "id",
+            f"""#!/usr/bin/env bash
+case "${{1:-}}" in
+    -u) [[ -f "{created_flag}" ]] && printf '1001\n' && exit 0; exit 1 ;;
+    -gn) printf 'operator\n'; exit 0 ;;
+    -nG) printf 'operator sudo\n'; exit 0 ;;
+esac
+exit 0
+""",
+        )
+        _write_exe(
+            bin_dir / "useradd",
+            f"""#!/usr/bin/env bash
+mkdir -p "{target_home}"
+printf '1\n' > "{created_flag}"
+exit 0
+""",
+        )
+        _write_exe(
+            bin_dir / "getent",
+            f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "passwd" ]]; then
+    printf 'operator:x:1001:1001::%s:/bin/bash\n' "{target_home}"
+    exit 0
+fi
+exit 1
+""",
+        )
+        _write_exe(
+            bin_dir / "usermod",
+            "#!/usr/bin/env bash\nexit 0\n",
+        )
+        _write_exe(
+            bin_dir / "install",
+            """#!/usr/bin/env bash
+set -euo pipefail
+dir_mode="false"
+args=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -d) dir_mode="true"; shift ;;
+        -m|-o|-g) shift 2 ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+if [[ "$dir_mode" == "true" ]]; then
+    mkdir -p "${args[@]}"
+else
+    cp "${args[0]}" "${args[1]}"
+fi
+""",
+        )
+        _write_exe(
+            bin_dir / "passwd",
+            f"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "{passwd_log}"
+if [[ "${{1:-}}" == "-l" ]]; then
+    exit 0
+fi
+exit {passwd_rc}
+""",
+        )
+
+        section = self._extract_user_section().replace(
+            "/root/.ssh/authorized_keys", str(root_dir / "root" / ".ssh" / "authorized_keys")
+        )
+        script = f"""
+set -Eeuo pipefail
+log_info() {{ printf '[INFO] %s\n' "$1"; }}
+log_ok()   {{ printf '[OK] %s\n' "$1"; }}
+log_skip() {{ printf '[SKIP] %s\n' "$1"; }}
+log_warn() {{ printf '[WARN] %s\n' "$1"; }}
+log_fatal(){{ printf '[FATAL] %s\n' "$1" >&2; exit 1; }}
+rvdk_prog(){{ :; }}
+TARGET_USER="operator"
+REAL_HOME="{caller_home}"
+NOPASSWD_SUDO="false"
+PROMPT_PASSWORD="{prompt_mode}"
+DEFAULT_GROUPS=()
+{section}
+"""
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "TERM": "dumb",
+        }
+
+        if with_tty:
+            master_fd, slave_fd = pty.openpty()
+            try:
+                def _attach_ctty() -> None:
+                    os.setsid()
+                    fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+                proc = subprocess.Popen(
+                    ["bash", "-c", script],
+                    stdin=slave_fd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    text=True,
+                    preexec_fn=_attach_ctty,
+                )
+                os.close(slave_fd)
+                slave_fd = -1
+                out, _ = proc.communicate(timeout=15)
+                rc = proc.returncode
+            finally:
+                if slave_fd >= 0:
+                    os.close(slave_fd)
+                os.close(master_fd)
+        else:
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                env=env,
+                text=True,
+                start_new_session=True,
+                timeout=15,
+                check=False,
+            )
+            rc = proc.returncode
+            out = proc.stdout
+
+        calls = passwd_log.read_text(encoding="utf-8").splitlines() if passwd_log.exists() else []
+        return rc, out, calls, target_home
+
+    def test_auto_prompts_on_tty_when_no_ssh_keys_exist(self, tmp_path: Path) -> None:
+        rc, out, calls, _ = self._run_user_section(
+            tmp_path, prompt_mode="auto", seed_caller_keys=False, with_tty=True
+        )
+        assert rc == 0, out
+        assert calls == ["operator"]
+        assert "No SSH authorized_keys found" in out
+        assert "Configured login password for 'operator'" in out
+
+    def test_auto_locks_without_prompt_when_ssh_keys_seeded(self, tmp_path: Path) -> None:
+        rc, out, calls, target_home = self._run_user_section(
+            tmp_path, prompt_mode="auto", seed_caller_keys=True, with_tty=True
+        )
+        assert rc == 0, out
+        assert (target_home / ".ssh" / "authorized_keys").is_file()
+        assert calls == ["-l operator"]
+        assert "keeping password locked for key-only auth" in out
+
+    def test_explicit_prompt_password_prompts_even_with_ssh_keys(self, tmp_path: Path) -> None:
+        rc, out, calls, target_home = self._run_user_section(
+            tmp_path, prompt_mode="true", seed_caller_keys=True, with_tty=True
+        )
+        assert rc == 0, out
+        assert (target_home / ".ssh" / "authorized_keys").is_file()
+        assert calls == ["operator"]
+
+    def test_no_prompt_password_locks_without_prompt_even_without_ssh_keys(self, tmp_path: Path) -> None:
+        rc, out, calls, _ = self._run_user_section(
+            tmp_path, prompt_mode="false", seed_caller_keys=False, with_tty=True
+        )
+        assert rc == 0, out
+        assert calls == ["-l operator"]
+
+    def test_auto_without_tty_does_not_crash_with_enxio_and_warns(self, tmp_path: Path) -> None:
+        rc, out, calls, _ = self._run_user_section(
+            tmp_path, prompt_mode="auto", seed_caller_keys=False, with_tty=False
+        )
+        assert rc == 0, out
+        assert calls == ["-l operator"]
+        assert "No controlling TTY and no SSH authorized_keys" in out
+
+    def test_failed_passwd_prompt_relocks_and_warns(self, tmp_path: Path) -> None:
+        rc, out, calls, _ = self._run_user_section(
+            tmp_path, prompt_mode="auto", seed_caller_keys=False, with_tty=True, passwd_rc=1
+        )
+        assert rc == 0, out
+        assert calls == ["operator", "-l operator"]
+        assert "did not complete; password remains locked" in out
+
+    def test_existing_user_never_prompts_and_still_inherits_missing_keys(self, tmp_path: Path) -> None:
+        rc, out, calls, target_home = self._run_user_section(
+            tmp_path, prompt_mode="auto", seed_caller_keys=True, with_tty=True, user_exists=True
+        )
+        assert rc == 0, out
+        assert calls == []
+        assert (target_home / ".ssh" / "authorized_keys").is_file()
+
+    def test_bootstrap_and_openwrt_accept_password_policy_flags(self) -> None:
+        boot_txt = (REPO_ROOT / "bootstrap.sh").read_text(encoding="utf-8")
+        owrt_txt = (REPO_ROOT / "os" / "bootstrap-openwrt.sh").read_text(encoding="utf-8")
+        assert "--prompt-password|--no-prompt-password|--lock-password|" in boot_txt
+        assert 'PROMPT_PASSWORD="auto"' in owrt_txt
+        assert "--no-prompt-password|--lock-password)" in owrt_txt
+
+
+class TestRvdkSshInstall:
+    """End-to-end and security tests for `rvdk ssh-install` and `install-cli.sh --from-local`."""
+
+    def _make_fake_rvdk_checkout(self, root: Path) -> Path:
+        checkout = root / "rvdk-src"
+        (checkout / "lib").mkdir(parents=True)
+        (checkout / ".venv" / "bin").mkdir(parents=True)
+        (checkout / ".git").mkdir(parents=True)
+        (checkout / "__pycache__").mkdir(parents=True)
+        (checkout / "bootstrap.sh").write_text("#!/usr/bin/env bash\necho rvdk-boot\n", encoding="utf-8")
+        (checkout / "lib" / "common.sh").write_text("# common\n", encoding="utf-8")
+        (checkout / ".rvdk-version").write_text("deadbee-dirty\n", encoding="utf-8")
+        (checkout / ".venv" / "bin" / "python").write_text("mac-bin\n", encoding="utf-8")
+        (checkout / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (checkout / "__pycache__" / "x.pyc").write_bytes(b"pyc")
+        (checkout / ".DS_Store").write_bytes(b"ds")
+        (checkout / "install-cli.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            'printf "INSTALL_ARGS=%s\n" "$*" >> "$RVDK_TEST_INSTALL_LOG"\n'
+            'src=""\n'
+            'while [[ $# -gt 0 ]]; do\n'
+            '  case "$1" in\n'
+            '    --from-local) src="$2"; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'ls -A "$src" | sort > "$RVDK_TEST_STAGED_LIST"\n',
+            encoding="utf-8",
+        )
+        (checkout / "install-cli.sh").chmod(0o755)
+        return checkout
+
+    def _make_ssh_stub(self, bin_dir: Path, ssh_log: Path, remote_tmp: Path) -> None:
+        _write_exe(
+            bin_dir / "ssh",
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+printf 'SSH_CALL:%s\n' "$*" >> "{ssh_log}"
+# Ignore ControlMaster teardown calls (-O exit)
+for a in "$@"; do
+    [[ "$a" == "-O" ]] && exit 0
+done
+# Extract target + remote command after `--`
+seen_dd="false"
+target=""
+cmd=""
+for a in "$@"; do
+    if [[ "$seen_dd" == "true" ]]; then
+        if [[ -z "$target" ]]; then
+            target="$a"
+        else
+            cmd="$a"
+            break
+        fi
+    elif [[ "$a" == "--" ]]; then
+        seen_dd="true"
+    fi
+done
+TMPDIR="{remote_tmp}" eval "$cmd"
+""",
+        )
+        _write_exe(
+            bin_dir / "sudo",
+            '#!/usr/bin/env bash\nexec "$@"\n',
+        )
+
+    def test_ssh_install_streams_clean_snapshot_and_cleans_remote_stage(self, tmp_path: Path) -> None:
+        checkout = self._make_fake_rvdk_checkout(tmp_path)
+        bin_dir = tmp_path / "bin"
+        remote_tmp = tmp_path / "remote_tmp"
+        remote_tmp.mkdir()
+        ssh_log = tmp_path / "ssh.log"
+        install_log = tmp_path / "install.log"
+        staged_list = tmp_path / "staged.txt"
+        self._make_ssh_stub(bin_dir, ssh_log, remote_tmp)
+
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "TERM": "dumb",
+            "RVDK_TEST_INSTALL_LOG": str(install_log),
+            "RVDK_TEST_STAGED_LIST": str(staged_list),
+        }
+        proc = subprocess.run(
+            [
+                "bash",
+                str(REPO_ROOT / "bootstrap.sh"),
+                "ssh-install",
+                str(checkout),
+                "operator@192.0.2.10",
+                "-p",
+                "2222",
+                "--quiet",
+            ],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "Installed RVDK" in proc.stdout
+
+        staged_entries = set(staged_list.read_text(encoding="utf-8").splitlines())
+        assert "bootstrap.sh" in staged_entries
+        assert "install-cli.sh" in staged_entries
+        assert "lib" in staged_entries
+        # Heavy/host-specific artifacts must be excluded by default
+        assert ".venv" not in staged_entries
+        assert ".git" not in staged_entries
+        assert "__pycache__" not in staged_entries
+        assert ".DS_Store" not in staged_entries
+
+        install_line = install_log.read_text(encoding="utf-8").strip()
+        assert "--from-local" in install_line
+        assert "--version-label" in install_line
+        assert "--quiet" in install_line
+
+        ssh_calls = ssh_log.read_text(encoding="utf-8")
+        assert "-p 2222" in ssh_calls
+        assert "-- operator@192.0.2.10" in ssh_calls
+
+        # Remote stage dir must be cleaned up by trap EXIT
+        assert list(remote_tmp.iterdir()) == []
+
+    def test_ssh_install_with_git_includes_git_metadata(self, tmp_path: Path) -> None:
+        checkout = self._make_fake_rvdk_checkout(tmp_path)
+        bin_dir = tmp_path / "bin"
+        remote_tmp = tmp_path / "remote_tmp"
+        remote_tmp.mkdir()
+        ssh_log = tmp_path / "ssh.log"
+        install_log = tmp_path / "install.log"
+        staged_list = tmp_path / "staged.txt"
+        self._make_ssh_stub(bin_dir, ssh_log, remote_tmp)
+
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "TERM": "dumb",
+            "RVDK_TEST_INSTALL_LOG": str(install_log),
+            "RVDK_TEST_STAGED_LIST": str(staged_list),
+        }
+        proc = subprocess.run(
+            [
+                "bash",
+                str(REPO_ROOT / "utils" / "ssh-install.sh"),
+                str(checkout),
+                "operator@192.0.2.10",
+                "--with-git",
+            ],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        staged_entries = set(staged_list.read_text(encoding="utf-8").splitlines())
+        assert ".git" in staged_entries
+        assert ".venv" not in staged_entries
+
+    def test_ssh_install_rejects_option_injection_and_wrong_repo(self, tmp_path: Path) -> None:
+        wrong_dir = tmp_path / "not-rvdk"
+        wrong_dir.mkdir()
+        p_wrong = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "ssh-install", str(wrong_dir), "user@192.0.2.10", "--dry-run"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert p_wrong.returncode != 0
+        assert "does not look like a riscv-data-kit" in p_wrong.stderr
+
+        p_inj = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "ssh-install", "--", "-oProxyCommand=evil", "--dry-run"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert p_inj.returncode != 0
