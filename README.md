@@ -51,7 +51,7 @@ Organizes silicon hooks by SoC die (`bsp/<vendor>/<soc>/`) and board specifics (
 <br>
 
 ### **Layer 3 — Composable Data, Storage & Network Modules (`postgresql/`, `mods/`):** 
-Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RAID, NFSv4, Tailscale, and `ntfy` — fail fast deterministically on `riscv32` / nommu) for: 
+Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RAID, NFSv4, Tailscale, `ntfy`, and Hailo NPU — fail fast deterministically on `riscv32` / nommu) for: 
 * `io_uring` PostgreSQL 18.7 (`postgresql/18-7-io_uring`, default `postgresql/latest`; patches CVE-2026-6460) & PostgreSQL 19.0 pure base defaults (`postgresql/19-0-base`) — fail-closed SHA-256 verified prebuilt `.tar.zst` bundles via pinned catalog / `--bundle-sha256` / `--allow-remote-sha256`, or explicit `--force-build` cold compilation
 * Native `4Kn` NVMe + Single/Dual-LVM (`vg_rvdk`) with OS/swap disk wipe guards
 * Kernel Btrfs RAID 10
@@ -59,6 +59,7 @@ Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RA
 * `ntfy` HTTP & Unix socket pub/sub notification broker (fail-closed SHA-256 verified prebuilt `.tar.zst` bundle via pinned catalog / `--bundle-sha256` / `--allow-remote-sha256`, or explicit `--force-build` cold compilation)
 * NFSv4 (explicit `--allow-cidr` / `--auto-subnet`, `root_squash` default, auto kernel `nfsd` -> userspace `nfs-ganesha`)
 * `riscv64` Tailscale mesh VPN
+* Hailo NPU runtime (`mods/hailo`: `hailo_pci` / `hailo1x_pci` kernel driver, SHA-256 verified firmware, `libhailort`, and `hailortcli` via kernel-matched prebuilt `.tar.zst` bundles or `--force-build` native source compilation)
 <br>
 
 ## Supported Silicon Matrix
@@ -147,6 +148,7 @@ sudo rvdk mods/mosquitto --port 1883
 sudo rvdk mods/ntfy --port 2586 --allow-remote-sha256   # Or --bundle-sha256 <hex64> / --force-build
 sudo rvdk mods/nfs-vault --allow-cidr 192.168.1.0/24
 sudo rvdk mods/tailscale --up --ssh
+sudo rvdk mods/hailo --if-present                        # Or --force-build for native kernel + HailoRT compile
 ```
 
 You can also invoke any module directly inside an external CI/CD script without installing the full CLI:

@@ -9,6 +9,20 @@
     },
     "ntfy": {
       "2.38.1": {}
+    },
+    "hailo": {
+      "4.24.0": {
+        "spacemit-k1-6.6.63-ky": {
+          "bundle": "hailo-4.24.0-spacemit-k1-6.6.63-ky.tar.zst",
+          "sha256": "f3a452896526597bc16ceff93578470f78f7be5c8b85121f89d21f096f229775",
+          "release_tag": "rvdk-v1"
+        },
+        "starfive-jh7110-6.12.5-starfive": {
+          "bundle": "hailo-4.24.0-starfive-jh7110-6.12.5-starfive.tar.zst",
+          "sha256": "bb55525439ef31172131099340e4005e4bdafbbba5ba2b4a636736d6ead031e0",
+          "release_tag": "rvdk-v1"
+        }
+      }
     }
   }
 }

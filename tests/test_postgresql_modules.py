@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import shlex
 import subprocess
 from pathlib import Path
 from types import ModuleType
@@ -383,3 +384,72 @@ class TestPostgresql19BaseDefaultsInvariants:
         assert 'PG_CLUSTER_CONF="/etc/postgresql/${PG_VERSION}/main/postgresql.conf"' in text
         assert 'pg_createcluster -u postgres --no-status "${PG_VERSION}" main' in text
         assert "systemctl daemon-reload" in text
+class TestPostgresqlBuildEnvSanitization:
+    @pytest.mark.parametrize("forge_path", [PG186_FORGE, PG187_FORGE, PG190_FORGE])
+    def test_pg_run_build_strips_make_and_compiler_env_leaks(
+        self, tmp_path: Path, forge_path: Path
+    ) -> None:
+        fn_src = _extract_bash_function(forge_path, "_pg_run_build")
+        build_dir = tmp_path / "pg-build"
+        (build_dir / "home").mkdir(parents=True)
+        proc = _run_bash(
+            f"""
+set -Eeuo pipefail
+BUILD_DIR={shlex.quote(str(build_dir))}
+BUILD_USER="_apt"
+DEB_BUILD_OPTIONS="nocheck parallel=4"
+OPT_FLAGS="-O3 -pipe -march=rv64gcv_zba_zbb_zbc_zbs -mabi=lp64d"
+export TARGET_ARCH="riscv64"
+export TARGET_MACH="-m64"
+export ARCH="riscv64"
+export CFLAGS="-O0"
+export CXXFLAGS="-O0"
+export LDFLAGS="-static"
+export MAKEFLAGS="-j99"
+export https_proxy="http://proxy.example.test:3128"
+export no_proxy="localhost,127.0.0.1"
+run_as_user() {{
+    local _acct="$1"
+    shift
+    "$@"
+}}
+{fn_src}
+_pg_run_build env
+"""
+        )
+        assert proc.returncode == 0, proc.stderr
+        env_map: dict[str, str] = {}
+        for line in proc.stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                env_map[k] = v
+
+        for leaked in (
+            "TARGET_ARCH",
+            "TARGET_MACH",
+            "ARCH",
+            "CFLAGS",
+            "CXXFLAGS",
+            "LDFLAGS",
+            "MAKEFLAGS",
+        ):
+            assert leaked not in env_map, f"Leaked env var {leaked} into PGDG build: {env_map!r}"
+
+        assert env_map["HOME"] == str(build_dir / "home")
+        assert env_map["USER"] == "_apt"
+        assert env_map["LOGNAME"] == "_apt"
+        assert env_map["LANG"] == "C.UTF-8"
+        assert env_map["LC_ALL"] == "C.UTF-8"
+        assert env_map["DEBIAN_FRONTEND"] == "noninteractive"
+        assert env_map["DEB_BUILD_OPTIONS"] == "nocheck parallel=4"
+        assert env_map["DEB_CFLAGS_APPEND"] == "-O3 -pipe -march=rv64gcv_zba_zbb_zbc_zbs -mabi=lp64d"
+        assert env_map["DEB_CXXFLAGS_APPEND"] == "-O3 -pipe -march=rv64gcv_zba_zbb_zbc_zbs -mabi=lp64d"
+        assert env_map["https_proxy"] == "http://proxy.example.test:3128"
+        assert env_map["no_proxy"] == "localhost,127.0.0.1"
+        assert env_map.get("PATH")
+
+    @pytest.mark.parametrize("forge_path", [PG186_FORGE, PG187_FORGE, PG190_FORGE])
+    def test_source_compiles_use_pg_run_build_helper(self, forge_path: Path) -> None:
+        text = forge_path.read_text(encoding="utf-8")
+        assert text.count("_pg_run_build \\") >= 2
+        assert "env -i" in text

@@ -275,6 +275,29 @@ run_as_user() {
         su -s /bin/sh "$acct" -c 'exec "$@"' -- sh "$@"
     fi
 }
+# Execute unprivileged PGDG source builds in a sanitized environment so caller-exported
+# variables (notably GNU Make's reserved TARGET_ARCH/TARGET_MACH, ARCH, CFLAGS,
+# LDFLAGS, or MAKEFLAGS) cannot leak into dpkg-buildpackage / configure / make.
+_pg_run_build() {
+    local -a build_env=(
+        env -i
+        PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+        HOME="${BUILD_DIR}/home"
+        USER="$BUILD_USER"
+        LOGNAME="$BUILD_USER"
+        LANG="C.UTF-8"
+        LC_ALL="C.UTF-8"
+        DEBIAN_FRONTEND="noninteractive"
+        DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS"
+        DEB_CFLAGS_APPEND="$OPT_FLAGS"
+        DEB_CXXFLAGS_APPEND="$OPT_FLAGS"
+    )
+    local _v
+    for _v in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY SSL_CERT_FILE SSL_CERT_DIR; do
+        [[ -n "${!_v:-}" ]] && build_env+=("${_v}=${!_v}")
+    done
+    run_as_user "$BUILD_USER" "${build_env[@]}" "$@"
+}
 
 _PG_TMP_ARCHIVE=""
 _PG_TMP_KEY=""
@@ -895,11 +918,7 @@ else
             chown -R "${BUILD_USER}:${BUILD_GRP}" "$BUILD_DIR"
             apt-get build-dep "${APT_FLAGS[@]}" postgresql-common
             # shellcheck disable=SC2016
-            run_as_user "$BUILD_USER" env \
-                HOME="${BUILD_DIR}/home" \
-                DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS" \
-                DEB_CFLAGS_APPEND="$OPT_FLAGS" \
-                DEB_CXXFLAGS_APPEND="$OPT_FLAGS" \
+            _pg_run_build \
                 bash -Eeuo pipefail -c 'cd "$1/work" && apt-get source --compile postgresql-common' _ "$BUILD_DIR"
             _pg_stage_built_debs "${BUILD_DIR}/work" "$LOCAL_REPO_DIR"
             _pg_write_debs_manifest "$LOCAL_REPO_DIR"
@@ -913,11 +932,7 @@ else
         chown -R "${BUILD_USER}:${BUILD_GRP}" "$BUILD_DIR"
         apt-get build-dep "${APT_FLAGS[@]}" "postgresql-${PG_VERSION}"
         # shellcheck disable=SC2016
-        run_as_user "$BUILD_USER" env \
-            HOME="${BUILD_DIR}/home" \
-            DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS" \
-            DEB_CFLAGS_APPEND="$OPT_FLAGS" \
-            DEB_CXXFLAGS_APPEND="$OPT_FLAGS" \
+        _pg_run_build \
             bash -Eeuo pipefail -c 'cd "$1/work" && apt-get source --compile "postgresql-$2"' _ "$BUILD_DIR" "$PG_VERSION"
         _pg_stage_built_debs "${BUILD_DIR}/work" "$LOCAL_REPO_DIR"
         rm -f "${LOCAL_REPO_DIR}"/*-dbgsym_*.deb

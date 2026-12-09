@@ -334,7 +334,7 @@ Core Commands:
   flash <board> <medium>   Flash removable media on macOS/Linux (e.g. `rvdk flash p550 usb 4`, `rvdk flash p4 sd 4`)
   ssh-install [dir] <dst>  Push local RVDK checkout/engine over SSH & install CLI on target node
   postgresql               Install or build PostgreSQL 18.7 io_uring (`postgresql/19-0-base` for PG 19 defaults)
-  mods/<mod>               Converge storage/network mod (`nvme-4kn`, `btrfs-raid`, `mosquitto`, `ntfy`, `nfs-vault`, `tailscale`)
+  mods/<mod>               Converge storage/network/NPU mod (`nvme-4kn`, `btrfs-raid`, `mosquitto`, `ntfy`, `nfs-vault`, `tailscale`, `hailo`)
   utils/purge-user.sh      Migrate state & purge factory default user account
   update                   Pull latest RVDK engine from GitHub
   uninstall [--purge]      Remove RVDK CLI, engine & caches (`--purge` wipes /etc/rvdk & tuning drop-ins)
@@ -679,6 +679,10 @@ if [[ $# -gt 0 ]]; then
             MODULE="mods/ntfy"
             shift
             ;;
+        hailo)
+            MODULE="mods/hailo"
+            shift
+            ;;
         tailscale)
             MODULE="mods/tailscale"
             shift
@@ -696,6 +700,7 @@ if [[ $# -gt 0 ]]; then
             case "$MODULE" in
                 deeptune|deep-tune|bsp/deeptune|bsp/deep-tune) MODULE="deeptune" ;;
                 ntfy)                                          MODULE="mods/ntfy" ;;
+                hailo)                                         MODULE="mods/hailo" ;;
                 tailscale)                                     MODULE="mods/tailscale" ;;
                 util/*)                                        MODULE="utils/${MODULE#util/}" ;;
             esac
@@ -1016,6 +1021,9 @@ _rvdk_guard_nommu_modules() {
                 ;;
             mods/ntfy|mods/ntfy/*)
                 log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): ntfy requires a Go linux/riscv64 runtime (GORISCV64) and MMU-backed Linux systemd service hosting."
+                ;;
+            mods/hailo|mods/hailo/*)
+                log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): Hailo NPU runtime requires a linux/riscv64 kernel with hardware MMU and PCIe bus support."
                 ;;
         esac
     fi
