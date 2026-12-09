@@ -78,17 +78,19 @@ Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RA
 | Banana Pi | BPI-F3 | `bananapi/f3` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | ActiveDev (OPi RV2 proxy) |
 | Banana Pi | BPI-CM6 | `bananapi/cm6` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | ActiveDev (OPi RV2 proxy) |
 | Milk-V | Titan | `milkv/titan` | `ultrarisc/dp1000` | 8x UltraRISC CP100 (4-Wide OoO) | RVA22 + H-Ext 1.0 | EnRoute |
-| Milk-V | Jupiter 2 | `milkv/jupiter2` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | Planned |
-| Firefly | AIBOX-K3 | `firefly/aibox-k3` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | Planned (Jupiter 2 proxy) |
+| Milk-V | Jupiter 2 | `milkv/jupiter2` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute |
+| Firefly | AIBOX-K3 | `firefly/aibox-k3` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute (Jupiter 2 proxy) |
 | Tenstorrent | Atlantis | `tenstorrent/atlantis` | `tenstorrent/atlantis` | 8x Tenstorrent Ascalon-X (Wide OoO) | RVA23 + RVV 1.0 | Planned |
 | Waveshare | ESP32-P4-WIFI6-DEV-KIT | `waveshare/esp32-p4-wifi6` | `espressif/esp32p4` | 2x HP + 1x LP RISC-V (`riscv32`, nommu) | RV32IMAFC + Zicsr/Zifencei | ActiveDev |
+
+> note: [Tenstorrent Blackhole p150a](https://tenstorrent.com/hardware/cards) ASIC AI accelerator purchased and `EnRoute`. Not included in Supported Silicon Matrix as it's not board but wanted to include this info as **RVDK** will include support for this card.
 
 --- 
 
 | Status | Desc |
 | :--- | :--- |
 | Production | Fully tested on in-house silicon; Hard Verification |
-| Supported | Fully tested on proxy node; Soft Verification; e.g. Milk-V Megrez shares same architecture as P550 which has been Hard Verified as Production node; Will move to "Production" with evidence of Hard Verification |
+| Supported | Fully tested on proxy node; Soft Verification; e.g. Milk-V Megrez shares same architecture as P550 which has been Hard Verified as Production node; Will move to "Production" with evidence of Hard Verification. Meaning that the core SOC is supported but won't include board specific quirks or DeepTune profile. |
 | ActiveDev | Board is on hand and actively working through dev & test process; Will get moved to "Production" once completed |
 | EnRoute | Board is ordered and waiting on shipping; Moves to "ActiveDev" upon delivery |
 | Planned | On the roadmap but have yet to secure a board or suitable proxy |
