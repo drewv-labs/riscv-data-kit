@@ -64,26 +64,25 @@ Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RA
 
 ## Supported Silicon Matrix
 
-| Vendor | Model | Slug (`src/boards/`) | SoC Silicon (`src/bsp/`) | Core Complex | ISA Profile | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| SiFive | HiFive Premier P550 | `sifive/p550` | `eswin/eic7700x` | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Production |
-| Milk-V | Megrez | `milkv/megrez` | `eswin/eic7700x` | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Supported (P550 Proxy) |
-| StarFive | VisionFive 2 | `starfive/vf2` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Production |
-| StarFive | VisionFive 2 Lite | `starfive/vf2-lite` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Supported (VisionFive 2 Proxy) |
-| SiFive | HiFive Unmatched Rev B | `sifive/unmatched` | `sifive/fu740` | 4x SiFive U74 (2-Wide InO) | RVA20 (`RV64GC`) | Planned / Supported (VisionFive 2 Proxy) |
-| Milk-V | Mars | `milkv/mars` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Supported (VisionFive 2 Proxy) |
-| Orange Pi | Orange Pi RV | `orangepi/rv` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Supported (VisionFive 2 Proxy) |
-| Orange Pi | Orange Pi RV2 / R2S | `orangepi/rv2`, `orangepi/r2s` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | ActiveDev |
-| Milk-V | Jupiter 1 | `milkv/jupiter` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | Planned / ActiveDev (OPi RV2 Proxy) |
-| Banana Pi | BPI-F3 | `bananapi/f3` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | ActiveDev (OPi RV2 proxy) |
-| Banana Pi | BPI-CM6 | `bananapi/cm6` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | ActiveDev (OPi RV2 proxy) |
-| Milk-V | Titan | `milkv/titan` | `ultrarisc/dp1000` | 8x UltraRISC CP100 (4-Wide OoO) | RVA22 + H-Ext 1.0 | EnRoute |
-| Milk-V | Jupiter 2 | `milkv/jupiter2` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute |
-| Firefly | AIBOX-K3 | `firefly/aibox-k3` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute (Jupiter 2 proxy) |
-| Tenstorrent | Atlantis | `tenstorrent/atlantis` | `tenstorrent/atlantis` | 8x Tenstorrent Ascalon-X (Wide OoO) | RVA23 + RVV 1.0 | Planned |
-| Waveshare | ESP32-P4-WIFI6-DEV-KIT | `waveshare/esp32-p4-wifi6` | `espressif/esp32p4` | 2x HP + 1x LP RISC-V (`riscv32`, nommu) | RV32IMAFC + Zicsr/Zifencei | ActiveDev |
-
-> note: [Tenstorrent Blackhole p150a](https://tenstorrent.com/hardware/cards) ASIC AI accelerator purchased and `EnRoute`. Not included in Supported Silicon Matrix as it's not board but wanted to include this info as **RVDK** will include support for this card.
+| Vendor | Model | Form | Slug (`src/boards/`) | SoC Silicon (`src/bsp/`) | Core Complex | ISA Profile | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| SiFive | HiFive Premier P550 | `miniDTX` | `sifive/p550` | `eswin/eic7700x` | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Production |
+| StarFive | VisionFive 2 | `picoITX` | `starfive/vf2` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Production |
+| Orange Pi | Orange Pi RV2 / R2S | `SBC` | `orangepi/rv2`, `orangepi/r2s` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | Production |
+| Milk-V | Titan | `miniITX` | `milkv/titan` | `ultrarisc/dp1000` | 8x UltraRISC CP100 (4-Wide OoO) | RVA22 + H-Ext 1.0 | ActiveDev |
+| Tenstorrent | Blackhole p150a | `ASIC AI PCIe Card` | — | `tenstorrent/blackhole` | 120x Tensix (600x RV32) + 16x SiFive X280 | RV64GCV (RVV 1.0) + Tensix RV32 | ActiveDev |
+| Waveshare | ESP32-P4-WIFI6-DEV-KIT | `MCU DevKit` | `waveshare/esp32-p4-wifi6` | `espressif/esp32p4` | 2x HP + 1x LP RISC-V (`riscv32`, nommu) | RV32IMAFC + Zicsr/Zifencei | ActiveDev |
+| Milk-V | Jupiter 2 | `picoITX+` | `milkv/jupiter2` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute |
+| Firefly | AIBOX-K3 | `Edge Mini PC` | `firefly/aibox-k3` | `spacemit/k3` | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute (Jupiter 2 proxy) |
+| SiFive | HiFive Unmatched Rev B | `miniITX` | `sifive/unmatched` | `sifive/fu740` | 4x SiFive U74 (2-Wide InO) | RVA20 (`RV64GC`) | Planned / Supported (VF2 Proxy) |
+| Milk-V | Jupiter 1 | `miniITX` | `milkv/jupiter` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | Planned / Supported (OPi RV2 Proxy) |
+| Milk-V | Megrez | `miniITX` | `milkv/megrez` | `eswin/eic7700x` | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Supported (P550 Proxy) |
+| StarFive | VisionFive 2 Lite | `SBC` | `starfive/vf2-lite` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Supported (VF2 Proxy) |
+| Milk-V | Mars | `SBC` | `milkv/mars` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Supported (VF2 Proxy) |
+| Orange Pi | Orange Pi RV | `SBC` | `orangepi/rv` | `starfive/jh7110` | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Supported (VF2 Proxy) |
+| Banana Pi | BPI-F3 | `3.5" SBC` | `bananapi/f3` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | Supported (OPi RV2 proxy) |
+| Banana Pi | BPI-CM6 | `SoM (CM4)` | `bananapi/cm6` | `spacemit/k1` | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | Supported (OPi RV2 proxy) |
+| Tenstorrent | Atlantis | `EVB` | `tenstorrent/atlantis` | `tenstorrent/atlantis` | 8x Tenstorrent Ascalon-X (Wide OoO) | RVA23 + RVV 1.0 | Planned |
 
 --- 
 
