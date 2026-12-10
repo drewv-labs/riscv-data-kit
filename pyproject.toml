@@ -25,7 +25,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
 
 [tool.basedpyright]
-include = ["tools", "tests"]
+include = ["src/tools", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportMissingParameterType = "error"

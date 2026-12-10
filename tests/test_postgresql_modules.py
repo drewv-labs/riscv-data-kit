@@ -16,17 +16,17 @@ from types import ModuleType
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PG186_FORGE = REPO_ROOT / "postgresql" / "18-6-io_uring" / "forge.sh"
-PG187_FORGE = REPO_ROOT / "postgresql" / "18-7-io_uring" / "forge.sh"
-PG190_FORGE = REPO_ROOT / "postgresql" / "19-0-base" / "forge.sh"
-PG_LATEST_FORGE = REPO_ROOT / "postgresql" / "latest" / "forge.sh"
-BUNDLE_CATALOG = REPO_ROOT / "catalog" / "bundles.json"
+PG186_FORGE = REPO_ROOT / "src" / "mods" / "postgresql" / "18-6-io_uring" / "forge.sh"
+PG187_FORGE = REPO_ROOT / "src" / "mods" / "postgresql" / "18-7-io_uring" / "forge.sh"
+PG190_FORGE = REPO_ROOT / "src" / "mods" / "postgresql" / "19-0-base" / "forge.sh"
+PG_LATEST_FORGE = REPO_ROOT / "src" / "mods" / "postgresql" / "latest" / "forge.sh"
+BUNDLE_CATALOG = REPO_ROOT / "src" / "catalog" / "bundles.json"
 BOOTSTRAP = REPO_ROOT / "bootstrap.sh"
-UNINSTALL = REPO_ROOT / "utils" / "uninstall.sh"
+UNINSTALL = REPO_ROOT / "src" / "utils" / "uninstall.sh"
 
 
 def _load_rvdk_ci() -> ModuleType:
-    ci_path = REPO_ROOT / "tools" / "rvdk_ci.py"
+    ci_path = REPO_ROOT / "src" / "tools" / "rvdk_ci.py"
     spec = importlib.util.spec_from_file_location("rvdk_ci", ci_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -120,6 +120,9 @@ class TestPostgresqlCatalogAndRouting:
             (["postgresql", "--help"], "postgresql/18-7-io_uring"),
             (["postgresql/18-7-io_uring", "--help"], "PostgreSQL 18.7+"),
             (["postgresql/19-0-base", "--help"], "postgresql/19-0-base"),
+            (["mods/postgresql", "--help"], "postgresql/18-7-io_uring"),
+            (["mods/postgresql/18-7-io_uring", "--help"], "PostgreSQL 18.7+"),
+            (["mods/postgresql/19-0-base", "--help"], "postgresql/19-0-base"),
         ],
     )
     def test_bootstrap_help_routes_to_new_postgresql_modules(
@@ -137,8 +140,8 @@ class TestPostgresqlCatalogAndRouting:
     @pytest.mark.parametrize(
         "rel_path",
         [
-            "postgresql/18-7-io_uring/forge.sh",
-            "postgresql/19-0-base/forge.sh",
+            "src/mods/postgresql/18-7-io_uring/forge.sh",
+            "src/mods/postgresql/19-0-base/forge.sh",
         ],
     )
     def test_standalone_rendering_produces_valid_syntax(self, rel_path: str) -> None:
@@ -179,7 +182,7 @@ class TestPostgresqlVersionUpgradeAndCacheIsolation:
     ) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 {_extract_bash_function(forge_path, "_pg_version_ge")}
 _pg_version_ge "{have}" "{want}"
 """
@@ -214,7 +217,7 @@ _pg_version_ge "{have}" "{want}"
         proc_stale = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 PG_VERSION="18"
 PG_CATALOG_VERSION="18.7"
 LOCAL_REPO_DIR="{stale_dir}"
@@ -243,7 +246,7 @@ printf 'VERIFIED=%s\\n' "$HAVE_VERIFIED_LOCAL_DEBS"
         proc_fresh = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 PG_VERSION="18"
 PG_CATALOG_VERSION="18.7"
 LOCAL_REPO_DIR="{fresh_dir}"
@@ -384,6 +387,8 @@ class TestPostgresql19BaseDefaultsInvariants:
         assert 'PG_CLUSTER_CONF="/etc/postgresql/${PG_VERSION}/main/postgresql.conf"' in text
         assert 'pg_createcluster -u postgres --no-status "${PG_VERSION}" main' in text
         assert "systemctl daemon-reload" in text
+
+
 class TestPostgresqlBuildEnvSanitization:
     @pytest.mark.parametrize("forge_path", [PG186_FORGE, PG187_FORGE, PG190_FORGE])
     def test_pg_run_build_strips_make_and_compiler_env_leaks(

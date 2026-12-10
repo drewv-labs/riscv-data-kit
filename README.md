@@ -28,7 +28,7 @@ Vendor RISC-V OS images frequently ship with desktop GUI bloat, plain-HTTP regio
 
 `RVDK` lives strictly in system space (`/usr/local/share/rvdk/engine`, `/etc/rvdk/`, `/var/cache/rvdk/`, `/var/lib/rvdk/`) with zero `~/.rvdk` user-home footprint, decoupling bare-metal bring-up and service provisioning into independent, strictly idempotent layers dispatched via `rvdk` (`/usr/bin/rvdk` & `/usr/local/bin/rvdk`) or standalone `curl | sudo bash` endpoints:
 
-### **Layer 1 — OS Normalization (`os/`):** 
+### **Layer 1 — OS Normalization (`src/os/`):** 
 Converges Debian, Ubuntu, Bianbu, and OpenWrt root filesystems into lean, headless server/router baselines (and skips cleanly on RTOS/nommu targets such as `esp-idf`, `nuttx`, `buildroot`, and `linux-nommu`). 
 * Canonical US-first signed HTTPS package mirror normalization (`deb.debian.org`, `security.debian.org`, `ports.ubuntu.com`, `downloads.openwrt.org`) & factory PyPI/npm/cargo/DNS touch-plane hygiene (`--keep-mirrors` opt-out)
 * Cold-RTC clock skew recovery (HTTP `Date:` step) & US-first persistent NTP (`systemd-timesyncd` / `chrony` / `sysntpd`) for batteryless SBCs
@@ -39,8 +39,8 @@ Converges Debian, Ubuntu, Bianbu, and OpenWrt root filesystems into lean, headle
 * Reboot- & reload-persistent raw `nftables` prerouting + MPTCP kernel network hardening
 <br>
 
-### **Layer 2 — Silicon BSP, Quirks & Multi-Layer `DeepTune` (`bsp/` & `boards/`):** 
-Organizes silicon hooks by SoC die (`bsp/<vendor>/<soc>/`) and board specifics (`boards/<vendor>/<board>/`). 
+### **Layer 2 — Silicon BSP, Quirks & Multi-Layer `DeepTune` (`src/bsp/` & `src/boards/`):** 
+Organizes silicon hooks by SoC die (`src/bsp/<vendor>/<soc>/`) and board specifics (`src/boards/<vendor>/<board>/`). 
 * Protects vendor `extlinux` and `zz-u-boot-menu` hooks (`--force-confdef` / `--force-confold`)
 * Migrates stale factory APT snapshots onto signed HTTPS mirrors
 * Masks unstable sleep targets & persists active SSH/wired NICs safely
@@ -50,7 +50,7 @@ Organizes silicon hooks by SoC die (`bsp/<vendor>/<soc>/`) and board specifics (
 * Chains `os -> bsp -> board` kernel/IRQ/VM & declarative Kconfig tuning (`--tune data|ai|iot`) with bounded persistent or flash-endurance-safe `journald`
 <br>
 
-### **Layer 3 — Composable Data, Storage & Network Modules (`postgresql/`, `mods/`):** 
+### **Layer 3 — Composable Data, Storage & Network Modules (`src/mods/`):** 
 Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RAID, NFSv4, Tailscale, `ntfy`, and Hailo NPU — fail fast deterministically on `riscv32` / nommu) for: 
 * `io_uring` PostgreSQL 18.7 (`postgresql/18-7-io_uring`, default `postgresql/latest`; patches CVE-2026-6460) & PostgreSQL 19.0 pure base defaults (`postgresql/19-0-base`) — fail-closed SHA-256 verified prebuilt `.tar.zst` bundles via pinned catalog / `--bundle-sha256` / `--allow-remote-sha256`, or explicit `--force-build` cold compilation
 * Native `4Kn` NVMe + Single/Dual-LVM (`vg_rvdk`) with OS/swap disk wipe guards
@@ -64,7 +64,7 @@ Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RA
 
 ## Supported Silicon Matrix
 
-| Vendor | Model | Slug (`boards/`) | SoC Silicon (`bsp/`) | Core Complex | ISA Profile | Status |
+| Vendor | Model | Slug (`src/boards/`) | SoC Silicon (`src/bsp/`) | Core Complex | ISA Profile | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | SiFive | HiFive Premier P550 | `sifive/p550` | `eswin/eic7700x` | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Production |
 | Milk-V | Megrez | `milkv/megrez` | `eswin/eic7700x` | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Supported (P550 Proxy) |
@@ -101,7 +101,7 @@ Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RA
 
 ### 1. Day-0 Bare-Metal Bootstrap (Auto-Detects Board, SoC & OS)
 
-Boot a freshly flashed RISC-V board and run `bootstrap.sh` to install the `rvdk` CLI (`/usr/local/share/rvdk/engine` -> `/usr/bin/rvdk` & `/usr/local/bin/rvdk`), cache `/etc/rvdk/kit.env`, and converge both Layer 1 (`os/`) and Layer 2 (`bsp/`):
+Boot a freshly flashed RISC-V board and run `bootstrap.sh` to install the `rvdk` CLI (`/usr/local/share/rvdk/engine` -> `/usr/bin/rvdk` & `/usr/local/bin/rvdk`), cache `/etc/rvdk/kit.env`, and converge both Layer 1 (`src/os/`) and Layer 2 (`src/bsp/`):
 
 ```bash
 # Optional on batteryless SBCs booted from stock images whose cold RTC predates TLS cert validity:

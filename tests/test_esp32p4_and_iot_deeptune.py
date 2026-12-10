@@ -15,26 +15,26 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 OWNED_SH_FILES = [
-    REPO_ROOT / "os" / "deeptune.sh",
-    REPO_ROOT / "bsp" / "eswin" / "eic7700x" / "deeptune.sh",
-    REPO_ROOT / "bsp" / "eswin" / "eic7700x" / "bootstrap-ubuntu.sh",
-    REPO_ROOT / "bsp" / "spacemit" / "k1" / "deeptune.sh",
-    REPO_ROOT / "boards" / "sifive" / "p550" / "deeptune.sh",
-    REPO_ROOT / "boards" / "orangepi" / "rv2" / "deeptune.sh",
-    REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "forge.sh",
-    REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "deeptune.sh",
-    REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh",
-    REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh",
-    REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh",
+    REPO_ROOT / "src" / "os" / "deeptune.sh",
+    REPO_ROOT / "src" / "bsp" / "eswin" / "eic7700x" / "deeptune.sh",
+    REPO_ROOT / "src" / "bsp" / "eswin" / "eic7700x" / "bootstrap-ubuntu.sh",
+    REPO_ROOT / "src" / "bsp" / "spacemit" / "k1" / "deeptune.sh",
+    REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "deeptune.sh",
+    REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "deeptune.sh",
+    REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "forge.sh",
+    REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "deeptune.sh",
+    REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh",
+    REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh",
+    REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh",
 ]
 
 NEW_SH_FILES = [
-    REPO_ROOT / "boards" / "orangepi" / "rv2" / "deeptune.sh",
-    REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "forge.sh",
-    REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "deeptune.sh",
-    REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh",
-    REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh",
-    REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh",
+    REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "deeptune.sh",
+    REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "forge.sh",
+    REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "deeptune.sh",
+    REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh",
+    REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh",
+    REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh",
 ]
 
 
@@ -58,7 +58,7 @@ BASH_BIN = _find_bash()
 
 
 def _load_rvdk_ci() -> ModuleType:
-    ci_path = REPO_ROOT / "tools" / "rvdk_ci.py"
+    ci_path = REPO_ROOT / "src" / "tools" / "rvdk_ci.py"
     spec = importlib.util.spec_from_file_location("rvdk_ci", ci_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -164,7 +164,7 @@ class TestHygieneAndBundler:
             assert "curl ... | sudo bash" in proc_stdin.stderr
 
     def test_media_json_contract(self) -> None:
-        manifest_path = REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "media.json"
+        manifest_path = REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "media.json"
         doc = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert doc["schema_version"] == 1
         assert doc["board"] == "waveshare/esp32-p4-wifi6"
@@ -186,7 +186,7 @@ class TestHygieneAndBundler:
 
 class TestEsp32P4BspForgeAndDeeptune:
     def test_bsp_forge_idempotency_and_no_linux_server_tools(self, tmp_path: Path) -> None:
-        forge = REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "forge.sh"
+        forge = REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "forge.sh"
         forge_text = forge.read_text(encoding="utf-8")
         for forbidden in ("apt-get", "dpkg", "systemctl", "nvme", "mkfs.xfs"):
             assert forbidden not in forge_text
@@ -218,7 +218,7 @@ class TestEsp32P4BspForgeAndDeeptune:
         assert kit_env.read_text(encoding="utf-8") == kit_text
 
     def test_bsp_forge_parameterizes_board_tag_and_sd_label(self, tmp_path: Path) -> None:
-        forge = REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "forge.sh"
+        forge = REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "forge.sh"
         forge_text = forge.read_text(encoding="utf-8")
         assert "waveshare/esp32-p4-wifi6" not in forge_text
 
@@ -280,7 +280,7 @@ class TestEsp32P4BspForgeAndDeeptune:
         assert "Invalid FAT32 volume label" in r_bad_lbl.stderr
 
     def test_bsp_deeptune_iot_ai_flip_force_and_data_mapping(self, tmp_path: Path) -> None:
-        dt = REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "deeptune.sh"
+        dt = REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "deeptune.sh"
         stage = tmp_path / "stage"
 
         # Pass 1: iot
@@ -363,8 +363,8 @@ class TestEsp32P4BspForgeAndDeeptune:
 
 class TestWaveshareBoardFlashDeeptuneAndQuirk:
     def test_board_deeptune_and_c6_sdio_quirk_idempotency(self, tmp_path: Path) -> None:
-        board_dt = REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh"
-        quirk = REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh"
+        board_dt = REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh"
+        quirk = REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh"
         stage = tmp_path / "stage"
 
         # Board DeepTune iot Pass 1 & 2
@@ -419,7 +419,7 @@ class TestWaveshareBoardFlashDeeptuneAndQuirk:
         assert 'RVDK_C6_SDIO_ENABLED="true"' in c6_env.read_text(encoding="utf-8")
 
     def test_flash_sd_stage_only_dry_run_and_help(self, tmp_path: Path) -> None:
-        flash_sd = REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
+        flash_sd = REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
 
         h = _run_script(flash_sd, ["--help"])
         assert h.returncode == 0, h.stderr
@@ -447,7 +447,7 @@ class TestWaveshareBoardFlashDeeptuneAndQuirk:
         assert "[SKIP]" in s2.stdout
 
     def test_flash_sd_safety_interlocks_refuse_root_and_system_disks(self, tmp_path: Path) -> None:
-        flash_sd = REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
+        flash_sd = REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
         bin_dir = tmp_path / "bin"
         real_uname = shutil.which("uname") or "/usr/bin/uname"
 
@@ -521,7 +521,7 @@ exit 0
         assert "backs critical system mount" in proc_root.stderr
 
     def test_flash_sd_image_dry_run_enforces_min_image_mib(self, tmp_path: Path) -> None:
-        flash_sd = REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
+        flash_sd = REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
 
         tiny_img = tmp_path / "64k.img"
         tiny_img.write_bytes(b"\x00" * 65536)
@@ -544,11 +544,11 @@ class TestExistingLayersIotDeepTuneParity:
     @pytest.mark.parametrize(
         "rel_path",
         [
-            "os/deeptune.sh",
-            "bsp/eswin/eic7700x/deeptune.sh",
-            "bsp/spacemit/k1/deeptune.sh",
-            "boards/sifive/p550/deeptune.sh",
-            "boards/orangepi/rv2/deeptune.sh",
+            "src/os/deeptune.sh",
+            "src/bsp/eswin/eic7700x/deeptune.sh",
+            "src/bsp/spacemit/k1/deeptune.sh",
+            "src/boards/sifive/p550/deeptune.sh",
+            "src/boards/orangepi/rv2/deeptune.sh",
         ],
     )
     def test_help_and_invalid_tune_rejected(self, rel_path: str) -> None:
@@ -562,7 +562,7 @@ class TestExistingLayersIotDeepTuneParity:
         assert "Invalid --tune" in bad_res.stderr or "Root privileges required" in bad_res.stderr or "Run as root" in bad_res.stderr
 
     def test_os_deeptune_iot_non_systemd_nommu_and_systemd_policies(self, tmp_path: Path) -> None:
-        os_dt = REPO_ROOT / "os" / "deeptune.sh"
+        os_dt = REPO_ROOT / "src" / "os" / "deeptune.sh"
         src = os_dt.read_text(encoding="utf-8")
 
         # Verify distinct iot journald, service, module, and sysctl policies in os/deeptune.sh
@@ -693,9 +693,9 @@ class TestExistingLayersIotDeepTuneParity:
         assert "net.ipv4.tcp_keepalive_probes = 4" in sysconf
 
     def test_eic7700x_and_k1_iot_module_and_governor_semantics(self, tmp_path: Path) -> None:
-        eic_text = (REPO_ROOT / "bsp" / "eswin" / "eic7700x" / "deeptune.sh").read_text(encoding="utf-8")
-        k1_text = (REPO_ROOT / "bsp" / "spacemit" / "k1" / "deeptune.sh").read_text(encoding="utf-8")
-        p550_text = (REPO_ROOT / "boards" / "sifive" / "p550" / "deeptune.sh").read_text(encoding="utf-8")
+        eic_text = (REPO_ROOT / "src" / "bsp" / "eswin" / "eic7700x" / "deeptune.sh").read_text(encoding="utf-8")
+        k1_text = (REPO_ROOT / "src" / "bsp" / "spacemit" / "k1" / "deeptune.sh").read_text(encoding="utf-8")
+        p550_text = (REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "deeptune.sh").read_text(encoding="utf-8")
 
         for txt in (eic_text, k1_text):
             assert "iot|edge-iot|sensor|mcu" in txt
@@ -762,7 +762,7 @@ class TestExistingLayersIotDeepTuneParity:
 
 class TestDeepTuneSecurityReversibilityAndIsolation:
     def _patch_eic_script(self, tmp_path: Path, fake_root: Path) -> Path:
-        src = (REPO_ROOT / "bsp" / "eswin" / "eic7700x" / "deeptune.sh").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "src" / "bsp" / "eswin" / "eic7700x" / "deeptune.sh").read_text(encoding="utf-8")
         p_src = (
             src.replace('if [[ "$ACTION" != "status" && "${EUID:-$(id -u)}" -ne 0 ]]; then', "if false; then", 1)
             .replace("/etc/modprobe.d", str(fake_root / "etc" / "modprobe.d"))
@@ -779,7 +779,7 @@ class TestDeepTuneSecurityReversibilityAndIsolation:
         return patched
 
     def _patch_k1_script(self, tmp_path: Path, fake_root: Path) -> Path:
-        src = (REPO_ROOT / "bsp" / "spacemit" / "k1" / "deeptune.sh").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "src" / "bsp" / "spacemit" / "k1" / "deeptune.sh").read_text(encoding="utf-8")
         p_src = (
             src.replace('if [[ "$ACTION" != "status" && "${EUID:-$(id -u)}" -ne 0 ]]; then', "if false; then", 1)
             .replace("/etc/modprobe.d", str(fake_root / "etc" / "modprobe.d"))
@@ -886,7 +886,7 @@ class TestDeepTuneSecurityReversibilityAndIsolation:
         assert syn.returncode == 0, syn.stderr
 
     def test_k1_soc_isolates_orangepi_rv2_and_manages_etc_modules(self, tmp_path: Path) -> None:
-        k1_src = (REPO_ROOT / "bsp" / "spacemit" / "k1" / "deeptune.sh").read_text(encoding="utf-8")
+        k1_src = (REPO_ROOT / "src" / "bsp" / "spacemit" / "k1" / "deeptune.sh").read_text(encoding="utf-8")
         assert "orangepirv2" not in k1_src
         assert "orangepi-hardware-optimize.service" not in k1_src
 
@@ -943,7 +943,7 @@ class TestDeepTuneSecurityReversibilityAndIsolation:
         assert "orangepi-hardware-optimize.service" not in irq_unit
 
     def test_orangepi_rv2_board_deeptune_modules_systemd_and_permissions(self, tmp_path: Path) -> None:
-        rv2_path = REPO_ROOT / "boards" / "orangepi" / "rv2" / "deeptune.sh"
+        rv2_path = REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "deeptune.sh"
         assert rv2_path.is_file()
         assert (rv2_path.stat().st_mode & 0o777) == 0o755
 
@@ -1088,7 +1088,7 @@ exit 0
         dt_env.parent.mkdir(parents=True)
         state_file = tmp_path / "run" / "rvdk-p550-hdmi.state"
 
-        src = (REPO_ROOT / "boards" / "sifive" / "p550" / "deeptune.sh").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "deeptune.sh").read_text(encoding="utf-8")
         patched_src = (
             src.replace('if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then', "if false; then", 1)
             .replace("/etc/modprobe.d", str(modprobe_dir))
@@ -1167,7 +1167,7 @@ exit 0
             f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{apt_log}"\ntouch "{dpkg_state}"\nexit 0\n',
         )
 
-        src = (REPO_ROOT / "boards" / "sifive" / "p550" / "deeptune.sh").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "deeptune.sh").read_text(encoding="utf-8")
         rvdk_ci = _load_rvdk_ci()
         rendered = rvdk_ci.render_standalone_script(src, REPO_ROOT)
         patched_src = (
@@ -1203,7 +1203,7 @@ exit 0
         assert not apt_log.exists()
 
     def test_eic7700x_bootstrap_parameterizes_board_tag_and_omits_p550_fancontrol(self, tmp_path: Path) -> None:
-        src = (REPO_ROOT / "bsp" / "eswin" / "eic7700x" / "bootstrap-ubuntu.sh").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "src" / "bsp" / "eswin" / "eic7700x" / "bootstrap-ubuntu.sh").read_text(encoding="utf-8")
         assert "fancontrol-config-p550-premier" not in src
         assert "90-p550-bsp-protect" not in src
         assert 'rvdk_bsp_persist_wired_nic "p550"' not in src
@@ -1296,7 +1296,7 @@ exit 1
         )
 
         # Patch out rvdk_kit_resolve so PRIMARY_NIC probe path in deeptune.sh executes directly
-        src = (REPO_ROOT / "bsp" / "eswin" / "eic7700x" / "deeptune.sh").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "src" / "bsp" / "eswin" / "eic7700x" / "deeptune.sh").read_text(encoding="utf-8")
         patched_src = (
             src.replace('if [[ "$ACTION" != "status" && "${EUID:-$(id -u)}" -ne 0 ]]; then', "if false; then", 1)
             .replace("typeset -f rvdk_kit_resolve >/dev/null 2>&1 && rvdk_kit_resolve", "true", 1)
@@ -1334,11 +1334,11 @@ exit 1
     @pytest.mark.parametrize(
         ("rel_path", "extra_args"),
         [
-            ("bsp/eswin/eic7700x/deeptune.sh", ["--tune", "iot", "--force", "--noprogbar"]),
-            ("bsp/spacemit/k1/deeptune.sh", ["--tune", "iot", "--force", "--noprogbar"]),
-            ("bsp/espressif/esp32p4/deeptune.sh", ["--tune", "iot", "--noprogbar"]),
-            ("boards/sifive/p550/deeptune.sh", ["--tune", "iot", "--noprogbar"]),
-            ("boards/orangepi/rv2/deeptune.sh", ["--tune", "iot", "--force", "--noprogbar"]),
+            ("src/bsp/eswin/eic7700x/deeptune.sh", ["--tune", "iot", "--force", "--noprogbar"]),
+            ("src/bsp/spacemit/k1/deeptune.sh", ["--tune", "iot", "--force", "--noprogbar"]),
+            ("src/bsp/espressif/esp32p4/deeptune.sh", ["--tune", "iot", "--noprogbar"]),
+            ("src/boards/sifive/p550/deeptune.sh", ["--tune", "iot", "--noprogbar"]),
+            ("src/boards/orangepi/rv2/deeptune.sh", ["--tune", "iot", "--force", "--noprogbar"]),
         ],
     )
     @pytest.mark.parametrize("standalone", [False, True])

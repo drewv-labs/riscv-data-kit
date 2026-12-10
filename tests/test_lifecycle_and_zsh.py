@@ -65,7 +65,7 @@ def _extract_install_cli_managed_dir_fn() -> str:
 
 class TestPurgeUserLifecycle:
     def test_static_lock_ordering_and_no_engine_promotion(self) -> None:
-        text = (REPO_ROOT / "utils" / "purge-user.sh").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "src" / "utils" / "purge-user.sh").read_text(encoding="utf-8")
         lock_idx = text.find('usermod -L "$target_user"')
         term_idx = text.find('loginctl terminate-user "$target_user"')
         pkill_idx = text.find('pkill -KILL -u "$target_uid"')
@@ -135,7 +135,7 @@ exit 0
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/utils/purge-user.sh"
+source "{REPO_ROOT}/src/utils/purge-user.sh"
 rvdk_require_root() {{ :; }}
 rvdk_resolve_caller() {{ REAL_USER="admin"; }}
 rvdk_purge_validate_src_home() {{
@@ -197,7 +197,7 @@ done
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/utils/purge-user.sh"
+source "{REPO_ROOT}/src/utils/purge-user.sh"
 rvdk_kv_write() {{
     local dst="$1"
     shift 3
@@ -246,7 +246,7 @@ _rvdk_purge_promote_legacy_config "{unsafe_mnt_cfg}" "/home/victim"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/utils/purge-user.sh"
+source "{REPO_ROOT}/src/utils/purge-user.sh"
 rvdk_kv_write() {{
     local dst="$1"
     shift 3
@@ -274,7 +274,7 @@ class TestUninstallAndInstallCli:
     @pytest.mark.parametrize("bad_dir", ["/usr/", "/etc/.", "/usr//local"])
     def test_uninstall_dry_run_rejects_unsafe_engine_dir(self, bad_dir: str) -> None:
         proc = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={"RVDK_ENGINE_DIR": bad_dir},
         )
         assert proc.returncode != 0
@@ -287,7 +287,7 @@ class TestUninstallAndInstallCli:
         sym_dir.symlink_to(real_dir)
 
         proc = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={"RVDK_ENGINE_DIR": str(sym_dir)},
         )
         assert proc.returncode != 0
@@ -353,7 +353,7 @@ exec "{real_uname}" "$@"
             "RVDK_STATE_DIR": str(tmp_path / "safe" / "state"),
             "RVDK_BACKUP_ROOT": str(backup_root),
         }
-        proc = _run_bash(f'"{REPO_ROOT}/utils/uninstall.sh" --purge --dry-run -y', env=env)
+        proc = _run_bash(f'"{REPO_ROOT}/src/utils/uninstall.sh" --purge --dry-run -y', env=env)
         assert proc.returncode == 0, proc.stderr
         assert (
             f"[DRY-RUN] Would restore backup: {boot_backup} -> /etc/kernel/postinst.d/zz-u-boot-menu"
@@ -408,7 +408,7 @@ fi
 
         # 1. XDG_CACHE_HOME=/var/lib must be rejected with [WARN], never target /var/lib/rvdk, and fall back
         proc_varlib = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={**base_env, "XDG_CACHE_HOME": "/var/lib"},
         )
         assert proc_varlib.returncode == 0, proc_varlib.stderr
@@ -418,7 +418,7 @@ fi
 
         # 2. Prefix confusion (${REAL_HOME}2) must be rejected and fall back to REAL_HOME/.cache/rvdk
         proc_twin = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={**base_env, "XDG_CACHE_HOME": str(home_base / "alice2" / ".cache")},
         )
         assert proc_twin.returncode == 0, proc_twin.stderr
@@ -428,7 +428,7 @@ fi
 
         # 3. Symlink component inside REAL_HOME must be rejected and fall back safely
         proc_sym = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={**base_env, "XDG_CACHE_HOME": str(sym_in_home)},
         )
         assert proc_sym.returncode == 0, proc_sym.stderr
@@ -439,7 +439,7 @@ fi
 
         # 4. Valid XDG_CACHE_HOME strictly inside REAL_HOME is accepted with zero warning
         proc_valid = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={**base_env, "XDG_CACHE_HOME": str(custom_cache)},
         )
         assert proc_valid.returncode == 0, proc_valid.stderr
@@ -448,7 +448,7 @@ fi
 
         # 5. Relative / traversal XDG_CACHE_HOME must be rejected and fall back safely
         proc_rel = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={**base_env, "XDG_CACHE_HOME": f"{real_home}/../outside"},
         )
         assert proc_rel.returncode == 0, proc_rel.stderr
@@ -460,7 +460,7 @@ fi
         shutil.rmtree(real_home / ".cache")
         (real_home / ".cache").symlink_to(outside_dir)
         proc_bad_fb = _run_bash(
-            f'"{REPO_ROOT}/utils/uninstall.sh" --dry-run',
+            f'"{REPO_ROOT}/src/utils/uninstall.sh" --dry-run',
             env={**base_env, "XDG_CACHE_HOME": "/var/lib"},
         )
         assert proc_bad_fb.returncode == 0, proc_bad_fb.stderr
@@ -494,7 +494,7 @@ exec "{real_uname}" "$@"
             "RVDK_STATE_DIR": str(tmp_path / "safe" / "state"),
             "RVDK_SYSTEMD_UNIT_DIR": str(systemd_dir),
         }
-        proc = _run_bash(f'"{REPO_ROOT}/utils/uninstall.sh" --purge --dry-run -y', env=env)
+        proc = _run_bash(f'"{REPO_ROOT}/src/utils/uninstall.sh" --purge --dry-run -y', env=env)
         assert proc.returncode == 0, proc.stderr
         assert (
             f"[DRY-RUN] Would disable & remove systemd unit: {systemd_dir}/eic7700x-cpufreq-iot.service"
@@ -565,7 +565,7 @@ exec "{real_uname}" "$@"
             "RVDK_STATE_DIR": str(tmp_path / "safe" / "state"),
             "RVDK_BACKUP_ROOT": str(backup_root),
         }
-        proc = _run_bash(f'"{REPO_ROOT}/utils/uninstall.sh" --purge --dry-run -y', env=env)
+        proc = _run_bash(f'"{REPO_ROOT}/src/utils/uninstall.sh" --purge --dry-run -y', env=env)
         assert proc.returncode == 0, proc.stderr
         assert (
             f"[DRY-RUN] Would restore backup: {k1_orig} -> /etc/modules-load.d/my__custom.conf"
@@ -639,7 +639,7 @@ exec "{real_uname}" "$@"
         }
 
         # 1. Dry-run verifies journald.conf + cpufrequtils backup restore + drop-ins + unmask plan
-        p_dry = _run_bash(f'"{REPO_ROOT}/utils/uninstall.sh" --purge --dry-run -y', env=env)
+        p_dry = _run_bash(f'"{REPO_ROOT}/src/utils/uninstall.sh" --purge --dry-run -y', env=env)
         assert p_dry.returncode == 0, p_dry.stderr
         assert "-> /etc/systemd/journald.conf" in p_dry.stdout
         assert "-> /etc/default/cpufrequtils" in p_dry.stdout
@@ -649,7 +649,7 @@ exec "{real_uname}" "$@"
         assert "Skipped unsafe unit entry in" in p_dry.stdout
 
         # 2. Live execution against isolated temp dirs (sandbox remove_path strictly to tmp_path)
-        uninstall_src = (REPO_ROOT / "utils" / "uninstall.sh").read_text(encoding="utf-8")
+        uninstall_src = (REPO_ROOT / "src" / "utils" / "uninstall.sh").read_text(encoding="utf-8")
         patched_uninstall = tmp_path / "uninstall_live.sh"
         patched_uninstall.write_text(
             uninstall_src.replace(
@@ -776,14 +776,14 @@ exec "{real_uname}" "$@"
             capture_output=True,
             env=git_env,
         )
-        (upstream / "lib").mkdir()
+        (upstream / "src" / "lib").mkdir(parents=True)
         (upstream / "tests").mkdir()
         (upstream / "bootstrap.sh").write_text("#!/usr/bin/env bash\necho v1\n", encoding="utf-8")
         (upstream / "bootstrap.sh").chmod(0o755)
         (upstream / "install-cli.sh").write_text("#!/usr/bin/env bash\necho install\n", encoding="utf-8")
         (upstream / "install-cli.sh").chmod(0o755)
-        (upstream / "lib" / "common.sh").write_text("# lib\n", encoding="utf-8")
-        (upstream / "lib" / "common.sh").chmod(0o755)
+        (upstream / "src" / "lib" / "common.sh").write_text("# lib\n", encoding="utf-8")
+        (upstream / "src" / "lib" / "common.sh").chmod(0o755)
         (upstream / "tests" / "heavy_fixture.py").write_text("X = '" + ("A" * 2048) + "'\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(upstream), "add", "."], check=True, capture_output=True, env=git_env)
         subprocess.run(["git", "-C", str(upstream), "commit", "-m", "v1"], check=True, capture_output=True, env=git_env)
@@ -828,7 +828,7 @@ exec "{real_uname}" "$@"
         )
         assert p1.returncode == 0, f"stdout={p1.stdout}\nstderr={p1.stderr}"
         assert (engine_dir / "bootstrap.sh").is_file()
-        assert (engine_dir / "lib" / "common.sh").is_file()
+        assert (engine_dir / "src" / "lib" / "common.sh").is_file()
         assert not (engine_dir / "tests").exists()
         missing_v1 = subprocess.run(
             ["git", "-C", str(engine_dir), "rev-list", "--objects", "--all", "--missing=print"],
@@ -889,7 +889,7 @@ exec "{real_uname}" "$@"
 
 class TestStorageAutotuneGrantCap:
     def test_autotune_awk_caps_last_hungry_grant_at_want_i(self) -> None:
-        storage_text = (REPO_ROOT / "utils" / "storage.sh").read_text(encoding="utf-8")
+        storage_text = (REPO_ROOT / "src" / "utils" / "storage.sh").read_text(encoding="utf-8")
         match = re.search(
             r'grant_out="\$\(awk -v alloc="\$alloc_ext" -v specs="\$w_specs" \'(.*?)\'\)"',
             storage_text,
@@ -990,7 +990,7 @@ exit 0
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/utils/storage.sh"
+source "{REPO_ROOT}/src/utils/storage.sh"
 rvdk_require_root() {{ :; }}
 export RVDK_ENV_FILE="{tmp_path}/nonexistent.env"
 main autotune --vg vg_rvdk --dry-run
@@ -1012,9 +1012,9 @@ class TestZshEntrypoints:
         "argv",
         [
             ["bootstrap.sh", "--help"],
-            ["utils/uninstall.sh", "--dry-run"],
-            ["utils/storage.sh", "--help"],
-            ["utils/purge-user.sh", "--help"],
+            ["src/utils/uninstall.sh", "--dry-run"],
+            ["src/utils/storage.sh", "--help"],
+            ["src/utils/purge-user.sh", "--help"],
         ],
     )
     def test_zsh_reexecs_file_entrypoint_and_exits_zero(self, zsh_bin: str, argv: list[str]) -> None:
@@ -1032,9 +1032,9 @@ class TestZshEntrypoints:
         [
             "bootstrap.sh",
             "install-cli.sh",
-            "utils/storage.sh",
-            "utils/uninstall.sh",
-            "utils/purge-user.sh",
+            "src/utils/storage.sh",
+            "src/utils/uninstall.sh",
+            "src/utils/purge-user.sh",
         ],
     )
     def test_zsh_stdin_pipe_fails_fast_with_bash_instruction(

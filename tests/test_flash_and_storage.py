@@ -154,7 +154,7 @@ class TestFlashMacosDiskutilInterlock:
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main vf2 sd "{disk_arg}" --image "{tiny_img}" -y
 """
         proc = _run_bash(script, env={"PATH": f"{bin_dir}:{os.environ['PATH']}"})
@@ -182,7 +182,7 @@ rvdk_flash_main vf2 sd "{disk_arg}" --image "{tiny_img}" -y
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main vf2 sd /dev/disk4 --image "{tiny_img}" -y
 """
         proc = _run_bash(script, env={"PATH": f"{bin_dir}:{os.environ['PATH']}"})
@@ -285,7 +285,7 @@ printf 'UBOOT_EXT4_STAGED_PAYLOAD_BYTES\\n'
 
         flash_cmd = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main p550 usb /dev/disk4 --image "{src_img}" --sha256 "{src_sha}" -y
 """
         # 1. Initial atomic decompression writes external .rvdk-stage.sha256 and leaves ONLY .img in stage_dir
@@ -342,8 +342,8 @@ class TestRewriteLabelToken:
     @pytest.mark.parametrize(
         ("lib_rel", "fn_name"),
         [
-            ("lib/flash.sh", "_rvdk_flash_rewrite_label_token"),
-            ("lib/bsp.sh", "_rvdk_bsp_rewrite_label_token"),
+            ("src/lib/flash.sh", "_rvdk_flash_rewrite_label_token"),
+            ("src/lib/bsp.sh", "_rvdk_bsp_rewrite_label_token"),
         ],
     )
     def test_token_bounded_label_rewrite_and_regex_metachar_safety(
@@ -403,7 +403,7 @@ EOF
 
 class TestStorageGuard:
     def _load_guard_without_blk_dev_stat(self, tmp_path: Path) -> Path:
-        guard_src = (REPO_ROOT / "lib" / "storage_guard.sh").read_text(encoding="utf-8")
+        guard_src = (REPO_ROOT / "src" / "lib" / "storage_guard.sh").read_text(encoding="utf-8")
         needle = '[[ -b "$dev" ]] || log_fatal "Block device not found: ${dev}"'
         assert needle in guard_src
         # Only relax -b to -e in the temp test copy so Interlock 1/2/3 run verbatim without root block nodes
@@ -430,8 +430,8 @@ exit 0
         )
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 _rvdk_lsblk_mountpoints /dev/nvme0n1
 rvdk_device_backs_os_or_swap /dev/nvme0n1
 """
@@ -486,8 +486,8 @@ exit 0
         proc4 = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 if rvdk_device_backs_os_or_swap /dev/nvme0n1; then
     exit 1
 fi
@@ -505,8 +505,8 @@ fi
         real_fail = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 rvdk_assert_device_safe_to_wipe "{non_blk}" "false" "RVDK_NVME"
 """
         )
@@ -517,8 +517,8 @@ rvdk_assert_device_safe_to_wipe "{non_blk}" "false" "RVDK_NVME"
         parse_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 _rvdk_storage_parse_lsblk_line 'PATH="/dev/nvme0n1p1" TYPE="part" FSTYPE="" LABEL="My Data Drive"'
 printf '%s|%s|%s|%s\\n' "$_RVDK_SG_PATH" "$_RVDK_SG_TYPE" "$_RVDK_SG_FSTYPE" "$_RVDK_SG_LABEL"
 """
@@ -568,7 +568,7 @@ exit 0
         child_blkid_fail = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_guard}"
 rvdk_assert_device_safe_to_wipe "{fake_dev}" "false" "RVDK_NVME"
 """,
@@ -596,7 +596,7 @@ exit 0
         lsblk_fail = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_guard}"
 rvdk_assert_device_safe_to_wipe "{fake_dev}" "false" "My Data Drive"
 """,
@@ -632,8 +632,8 @@ exit 1
         run1 = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 rvdk_converge_fstab_entry "LABEL=RVDK_NVME" "/mnt/nvme_data" "xfs" "{entry1}" "{fstab}"
 """,
             env=env,
@@ -653,8 +653,8 @@ rvdk_converge_fstab_entry "LABEL=RVDK_NVME" "/mnt/nvme_data" "xfs" "{entry1}" "{
         run2 = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 rvdk_converge_fstab_entry "LABEL=RVDK_NVME" "/mnt/nvme_data" "xfs" "{entry1}" "{fstab}"
 """,
             env=env,
@@ -669,8 +669,8 @@ rvdk_converge_fstab_entry "LABEL=RVDK_NVME" "/mnt/nvme_data" "xfs" "{entry1}" "{
         run3 = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 rvdk_converge_fstab_entry "LABEL=NEW_SPEC" "/mnt/nvme_data/" "xfs" "{entry2}" "{fstab}"
 """,
             env=env,
@@ -751,7 +751,7 @@ exit 0
         boards_dir, _ = self._make_p4_boards_dir(tmp_path)
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 _rvdk_flash_resolve_manifest "{alias}"
 """
         proc = _run_bash(script, env={"RVDK_BOARDS_DIR": str(boards_dir)})
@@ -766,7 +766,7 @@ _rvdk_flash_resolve_manifest "{alias}"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main p4 sd /dev/disk4 \\
     --tune iot \\
     --hostname sensor-01 \\
@@ -787,7 +787,7 @@ rvdk_flash_main p4 sd /dev/disk4 \\
         spy_log.unlink()
         script2 = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main p4 sd --stage-only "{stage_dir}" --tune iot
 """
         proc2 = _run_bash(script2, env={"RVDK_BOARDS_DIR": str(boards_dir)})
@@ -852,7 +852,7 @@ exec "$@"
 
         # 1 MiB image fails `< 4 MiB` check
         fail_1m = _run_bash(
-            f'set -Eeuo pipefail; source "{REPO_ROOT}/lib/flash.sh"; rvdk_flash_main p4 sd /dev/disk4 --image "{img_1m}" -y',
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main p4 sd /dev/disk4 --image "{img_1m}" -y',
             env={**base_env, "RVDK_BOARDS_DIR": str(boards_dir_4mib)},
         )
         assert fail_1m.returncode != 0
@@ -864,7 +864,7 @@ exec "$@"
             [
                 BASH_BIN,
                 "-c",
-                f'set -Eeuo pipefail; source "{REPO_ROOT}/lib/flash.sh"; rvdk_flash_main p4 sd /dev/disk4 --image "{img_5m}" -y',
+                f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main p4 sd /dev/disk4 --image "{img_5m}" -y',
             ],
             capture_output=True,
             text=True,
@@ -878,7 +878,7 @@ exec "$@"
 
         # Without explicit min_image_mib, default 100 MiB interlock still rejects 5 MiB image
         fail_def = _run_bash(
-            f'set -Eeuo pipefail; source "{REPO_ROOT}/lib/flash.sh"; rvdk_flash_main p4 sd /dev/disk4 --image "{img_5m}" -y',
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main p4 sd /dev/disk4 --image "{img_5m}" -y',
             env={**base_env, "RVDK_BOARDS_DIR": str(boards_dir_def)},
         )
         assert fail_def.returncode != 0
@@ -886,7 +886,7 @@ exec "$@"
 
 
 def _load_rvdk_ci() -> ModuleType:
-    ci_path = REPO_ROOT / "tools" / "rvdk_ci.py"
+    ci_path = REPO_ROOT / "src" / "tools" / "rvdk_ci.py"
     spec = importlib.util.spec_from_file_location("rvdk_ci", ci_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -923,7 +923,7 @@ class TestFlashPrefixGlobAndLinuxOsGuards:
 
         rvdk_ci = _load_rvdk_ci()
         flash_rendered = rvdk_ci.render_standalone_script(
-            (REPO_ROOT / "lib" / "flash.sh").read_text(encoding="utf-8"),
+            (REPO_ROOT / "src" / "lib" / "flash.sh").read_text(encoding="utf-8"),
             REPO_ROOT,
         )
         needle = '[[ -n "$lp_path" && -b "$lp_path" ]]'
@@ -1143,7 +1143,7 @@ exit 0
 
         # 1. boards/waveshare/esp32-p4-wifi6/flash-sd.sh unmount isolation
         p4_src = rvdk_ci.render_standalone_script(
-            (REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh").read_text(
+            (REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh").read_text(
                 encoding="utf-8"
             ),
             REPO_ROOT,
@@ -1170,7 +1170,7 @@ exit 0
             (uboot_dir / fn).write_bytes(b"uboot")
 
         emmc_src = rvdk_ci.render_standalone_script(
-            (REPO_ROOT / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(
+            (REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(
                 encoding="utf-8"
             ),
             REPO_ROOT,
@@ -1225,7 +1225,7 @@ exit 0
         proc_flash = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main vf2 sd /dev/sdb --image "{tiny_img}" -y
 """,
             env=env,
@@ -1235,7 +1235,7 @@ rvdk_flash_main vf2 sd /dev/sdb --image "{tiny_img}" -y
         assert "backs a critical OS filesystem or active SWAP" in proc_flash.stderr
 
         # 2. boards/waveshare/esp32-p4-wifi6/flash-sd.sh rejects \x0a-separated /mnt/tmp\x0a/boot
-        flash_sd = REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
+        flash_sd = REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh"
         proc_sd = _run_bash(f'bash "{flash_sd}" /dev/sdb --dry-run', env=env)
         assert proc_sd.returncode != 0
         assert "Safety Interlock:" in proc_sd.stderr
@@ -1305,7 +1305,7 @@ exit 0
         )
         rvdk_ci = _load_rvdk_ci()
         emmc_rendered = rvdk_ci.render_standalone_script(
-            (REPO_ROOT / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(
+            (REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(
                 encoding="utf-8"
             ),
             REPO_ROOT,
@@ -1326,7 +1326,7 @@ exit 0
     def test_flash_emmc_literal_etc_hosts_replacement_regex_metachars(
         self, tmp_path: Path
     ) -> None:
-        emmc_script = REPO_ROOT / "boards" / "orangepi" / "rv2" / "flash-emmc.sh"
+        emmc_script = REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "flash-emmc.sh"
 
         # 1. host.1 in hostname must replace ONLY literal host.1, never hostX1, host.1.local, host.10, or comments
         hosts1 = tmp_path / "hosts1"
@@ -1385,9 +1385,9 @@ _rvdk_emmc_update_etc_hosts "{hosts3}" "host.1" "rv2-node-02"
     @pytest.mark.parametrize(
         "rel_path",
         [
-            "lib/flash.sh",
-            "boards/orangepi/rv2/flash-emmc.sh",
-            "boards/waveshare/esp32-p4-wifi6/flash-sd.sh",
+            "src/lib/flash.sh",
+            "src/boards/orangepi/rv2/flash-emmc.sh",
+            "src/boards/waveshare/esp32-p4-wifi6/flash-sd.sh",
         ],
     )
     def test_flashers_inline_storage_guard_and_have_no_prefix_globs(
@@ -1433,7 +1433,7 @@ class TestFlashSha256AndResume:
         proc_mismatch = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main vf2 sd /dev/disk4 --image "{local_img}" --sha256 "{wrong_sha}" -y
 """,
             env=env,
@@ -1448,7 +1448,7 @@ rvdk_flash_main vf2 sd /dev/disk4 --image "{local_img}" --sha256 "{wrong_sha}" -
         proc_malformed = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main vf2 sd /dev/disk4 --image "{local_img}" --sha256 "not-valid-hex" -y
 """,
             env=env,
@@ -1464,7 +1464,7 @@ rvdk_flash_main vf2 sd /dev/disk4 --image "{local_img}" --sha256 "not-valid-hex"
         proc_default_keep = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 _rvdk_flash_verify_sha256 "{local_img}" "{local_sha}" "" "{wrong_sha}" "false" "root" "false"
 """,
             env=env,
@@ -1481,7 +1481,7 @@ _rvdk_flash_verify_sha256 "{local_img}" "{local_sha}" "" "{wrong_sha}" "false" "
         proc_purge = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 _rvdk_flash_verify_sha256 "{cached_img}" "{cached_sha}" "" "{wrong_sha}" "false" "root" "false" "true"
 """,
             env=env,
@@ -1603,7 +1603,7 @@ exit 0
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/flash.sh"
+source "{REPO_ROOT}/src/lib/flash.sh"
 rvdk_flash_main testboard sd /dev/disk4 -y
 """,
             env=env,
@@ -1639,10 +1639,10 @@ class TestBspConvergeMmcPeerSafety:
         for d in (sys_block, dev_dir, mnt_tmp, bin_dir):
             d.mkdir(parents=True)
 
-        bsp_src = (REPO_ROOT / "lib" / "bsp.sh").read_text(encoding="utf-8")
+        bsp_src = (REPO_ROOT / "src" / "lib" / "bsp.sh").read_text(encoding="utf-8")
         patched_bsp = tmp_path / "bsp_test.sh"
         patched_text = (
-            bsp_src.replace('source "${_RVDK_BSP_LIB_DIR}/common.sh"', f'source "{REPO_ROOT}/lib/common.sh"')
+            bsp_src.replace('source "${_RVDK_BSP_LIB_DIR}/common.sh"', f'source "{REPO_ROOT}/src/lib/common.sh"')
             .replace("for sys_mmc in /sys/block/mmcblk*; do", f'for sys_mmc in "{sys_block}"/mmcblk*; do')
             .replace('"/dev/${mmc_name}p"*', f'"{dev_dir}/${{mmc_name}}p"*')
             .replace('"/dev/${mmc_name}"', f'"{dev_dir}/${{mmc_name}}"')
@@ -1744,7 +1744,7 @@ exit 0
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_bsp}"
 rvdk_bsp_converge_mmc_root_labels
 """,
@@ -1976,7 +1976,7 @@ exit 1
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
         cmd = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_bsp}"
 rvdk_bsp_converge_mmc_root_labels
 """
@@ -2188,7 +2188,7 @@ exit 1
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
         cmd = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_bsp}"
 rvdk_bsp_converge_mmc_root_labels
 """
@@ -2298,7 +2298,7 @@ exit 0
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_bsp}"
 rvdk_bsp_converge_mmc_root_labels
 """,
@@ -2326,7 +2326,7 @@ class TestRv2FlashEmmcAndMediaJson:
         ],
     )
     def test_flash_emmc_missing_or_flag_option_args_rejected(self, bad_args: list[str]) -> None:
-        emmc_script = REPO_ROOT / "boards" / "orangepi" / "rv2" / "flash-emmc.sh"
+        emmc_script = REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "flash-emmc.sh"
         proc = subprocess.run(
             [BASH_BIN, str(emmc_script), *bad_args],
             capture_output=True,
@@ -2434,7 +2434,7 @@ exit 0
 
         rvdk_ci = _load_rvdk_ci()
         emmc_src = rvdk_ci.render_standalone_script(
-            (REPO_ROOT / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(encoding="utf-8"),
+            (REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(encoding="utf-8"),
             REPO_ROOT,
         )
         if not use_register_cleanup:
@@ -2513,7 +2513,7 @@ exit 0
         assert not Path(rv2_umounts[0]).exists()
 
     def test_rv2_media_json_aligned_with_debian_trixie_image(self) -> None:
-        manifest_path = REPO_ROOT / "boards" / "orangepi" / "rv2" / "media.json"
+        manifest_path = REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "media.json"
         doc = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert doc["schema_version"] == 1
         assert doc["default_os"] == "debian-13"
@@ -2653,7 +2653,7 @@ exit 1
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_bsp}"
 rvdk_bsp_converge_mmc_root_labels
 """,
@@ -2703,7 +2703,7 @@ rvdk_bsp_converge_mmc_root_labels
         mnt_tmp = tmp_path / "mnt_tmp"
         mnt_tmp.mkdir()
 
-        flash_src = (REPO_ROOT / "lib" / "flash.sh").read_text(encoding="utf-8")
+        flash_src = (REPO_ROOT / "src" / "lib" / "flash.sh").read_text(encoding="utf-8")
         patched_flash = tmp_path / "flash_postproc_test.sh"
         patched_flash.write_text(
             flash_src.replace('[[ -b "$root_slice" ]]', '[[ -e "$root_slice" ]]')
@@ -2713,8 +2713,8 @@ rvdk_bsp_converge_mmc_root_labels
             .replace('[[ -b "$p" ]]', '[[ -e "$p" ]]')
             .replace("/tmp/rvdk_postflash.XXXXXX", f"{mnt_tmp}/rvdk_postflash.XXXXXX")
             .replace("/proc/sys/kernel/random/uuid", str(tmp_path / "no_proc_uuid"))
-            .replace('source "${_FLASH_LIB_DIR}/common.sh"', f'source "{REPO_ROOT}/lib/common.sh"')
-            .replace('source "${_FLASH_LIB_DIR}/storage_guard.sh"', f'source "{REPO_ROOT}/lib/storage_guard.sh"'),
+            .replace('source "${_FLASH_LIB_DIR}/common.sh"', f'source "{REPO_ROOT}/src/lib/common.sh"')
+            .replace('source "${_FLASH_LIB_DIR}/storage_guard.sh"', f'source "{REPO_ROOT}/src/lib/storage_guard.sh"'),
             encoding="utf-8",
         )
 
@@ -2864,8 +2864,8 @@ exit 0
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
         run_cmd = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 source "{patched_flash}"
 _rvdk_flash_postprocess_raw "Linux" "{mmc1}" "2" "rvdk_sd_root" "false" "false" "riscv64"
 """
@@ -3013,16 +3013,16 @@ exit 0
 
         rvdk_ci = _load_rvdk_ci()
         flash_sd_src = rvdk_ci.render_standalone_script(
-            (REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh").read_text(encoding="utf-8"),
+            (REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "flash-sd.sh").read_text(encoding="utf-8"),
             REPO_ROOT,
         )
         fake_board_dir = tmp_path / "repo" / "boards" / "waveshare" / "esp32-p4-wifi6"
         fake_board_dir.mkdir(parents=True)
-        (tmp_path / "repo" / "bsp").symlink_to(REPO_ROOT / "bsp")
-        (tmp_path / "repo" / "lib").symlink_to(REPO_ROOT / "lib")
-        (fake_board_dir / "deeptune.sh").symlink_to(REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh")
-        (fake_board_dir / "media.json").symlink_to(REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "media.json")
-        (fake_board_dir / "quirks").symlink_to(REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks")
+        (tmp_path / "repo" / "bsp").symlink_to(REPO_ROOT / "src" / "bsp")
+        (tmp_path / "repo" / "lib").symlink_to(REPO_ROOT / "src" / "lib")
+        (fake_board_dir / "deeptune.sh").symlink_to(REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh")
+        (fake_board_dir / "media.json").symlink_to(REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "media.json")
+        (fake_board_dir / "quirks").symlink_to(REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks")
         patched_sd = fake_board_dir / "p4_flash_sd_linux.sh"
         patched_sd.write_text(
             flash_sd_src.replace('[[ -b "$arg" ]]', '[[ -e "$arg" ]]')
@@ -3149,7 +3149,7 @@ exit 0
 
         rvdk_ci = _load_rvdk_ci()
         emmc_src = rvdk_ci.render_standalone_script(
-            (REPO_ROOT / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(encoding="utf-8"),
+            (REPO_ROOT / "src" / "boards" / "orangepi" / "rv2" / "flash-emmc.sh").read_text(encoding="utf-8"),
             REPO_ROOT,
         )
         emmc_patched = tmp_path / "flash_emmc_fstab.sh"

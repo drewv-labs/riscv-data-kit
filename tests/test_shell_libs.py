@@ -72,7 +72,7 @@ class TestRvdkKvLoad:
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 OVERWRITE_ME=""
 KEEP_ME="caller_value"
 DISALLOWED_KEY="unchanged"
@@ -99,7 +99,7 @@ printf 'DISALLOWED=%s\\n' "$DISALLOWED_KEY"
         env_file = tmp_path / "written.env"
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_kv_write "{env_file}" 0600 "Test Header" 'A=slash\\quote"dollar$tick`end' 'B=plain'
 unset A B
 rvdk_kv_load "{env_file}" A B
@@ -131,7 +131,7 @@ printf 'A=%s\\nB=%s\\n' "$A" "$B"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 CR_MULTILINE="unset"
 rvdk_kv_load "{env_file}" CMD_UNQUOTED CMD_DOUBLE CMD_SINGLE CMD_TICK CR_MULTILINE SPLIT_LINE
 printf 'U=%s\\nD=%s\\nS=%s\\nT=%s\\nCR=%s\\nSP=%s\\n' \\
@@ -157,7 +157,7 @@ class TestRvdkRegisterCleanup:
         log_file = tmp_path / "cleanup.log"
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 hook_a() {{ echo "hook_a" >> "{log_file}"; }}
 hook_b() {{ echo "hook_b" >> "{log_file}"; }}
 hook_c() {{ echo "hook_c" >> "{log_file}"; }}
@@ -175,7 +175,7 @@ exit 42
         log_file = tmp_path / "subshell.log"
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 parent_hook() {{ echo "parent" >> "{log_file}"; }}
 sub_hook() {{ echo "sub" >> "{log_file}"; }}
 rvdk_register_cleanup parent_hook
@@ -209,7 +209,7 @@ echo "after_subshell" >> "{log_file}"
         child_script = tmp_path / "child.sh"
         child_script.write_text(
             f"""set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 sleep_pid=""
 on_clean() {{
     echo "cleaned:{sig.name}" >> "{cleaned_file}"
@@ -258,8 +258,8 @@ wait "$sleep_pid"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/progbar.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/progbar.sh"
 user_hook() {{ echo "user_hook_ran" >> "{log_file}"; }}
 rvdk_register_cleanup user_hook
 _RVDK_OWN_APT_STAMP="{stamp_file}"
@@ -287,7 +287,7 @@ class TestFstabConvergence:
 
     def test_nvme_converge_fstab_entry_dual_lv_idempotency(self, tmp_path: Path) -> None:
         bin_dir, spy_log = self._make_systemctl_spy(tmp_path)
-        fn_body = _extract_bash_function(REPO_ROOT / "mods" / "nvme-4kn" / "forge.sh", "converge_fstab_entry")
+        fn_body = _extract_bash_function(REPO_ROOT / "src" / "mods" / "nvme-4kn" / "forge.sh", "converge_fstab_entry")
         fstab = tmp_path / "fstab"
         fstab.write_text(
             "# /etc/fstab: static file system information.\n"
@@ -302,8 +302,8 @@ class TestFstabConvergence:
 
         pass_script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 {fn_body}
 converge_fstab_entry "LABEL=RVDK_NVME" "/mnt/nvme_data" "xfs" "{pri_entry}" "{fstab}"
 converge_fstab_entry "LABEL=RVDK_SECONDARY" "/mnt/nvme_secondary" "btrfs" "{sec_entry}" "{fstab}"
@@ -334,7 +334,7 @@ converge_fstab_entry "LABEL=RVDK_SECONDARY" "/mnt/nvme_secondary" "btrfs" "{sec_
     def test_btrfs_converge_fstab_entry_multi_array_idempotency(self, tmp_path: Path) -> None:
         bin_dir, spy_log = self._make_systemctl_spy(tmp_path)
         fn_body = _extract_bash_function(
-            REPO_ROOT / "mods" / "btrfs-raid" / "forge.sh", "_btrfs_converge_fstab_entry"
+            REPO_ROOT / "src" / "mods" / "btrfs-raid" / "forge.sh", "_btrfs_converge_fstab_entry"
         )
         fstab = tmp_path / "fstab"
         fstab.write_text(
@@ -350,8 +350,8 @@ converge_fstab_entry "LABEL=RVDK_SECONDARY" "/mnt/nvme_secondary" "btrfs" "{sec_
 
         pass_script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 {fn_body}
 _btrfs_converge_fstab_entry "LABEL=RVDK_RAID10" "/mnt/raid_warm" "{arr1}" "{fstab}"
 _btrfs_converge_fstab_entry "LABEL=RVDK_RAID1" "/mnt/raid_cold" "{arr2}" "{fstab}"
@@ -392,8 +392,8 @@ _btrfs_converge_fstab_entry "LABEL=RVDK_RAID1" "/mnt/raid_cold" "{arr2}" "{fstab
         new_entry = r"LABEL=RVDK_SPACE  /mnt/my\040data  xfs  rw,noatime,nodiratime,nofail  0  2"
         pass_script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/storage_guard.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/storage_guard.sh"
 rvdk_converge_fstab_entry 'LABEL=RVDK_SPACE' '/mnt/my\\040data' 'xfs' '{new_entry}' "{fstab}"
 """
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
@@ -422,7 +422,7 @@ class TestLibBsp:
     def test_parse_lsblk_line_empty_fstype_does_not_shift_size_or_label(self) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/bsp.sh"
+source "{REPO_ROOT}/src/lib/bsp.sh"
 _rvdk_bsp_parse_lsblk_line 'PATH="/dev/mmcblk0p2" TYPE="part" FSTYPE="" SIZE="1073741824" LABEL="rootfs"'
 printf 'PATH=%s|TYPE=%s|FSTYPE=%s|SIZE=%s|LABEL=%s\\n' \\
     "$_RVDK_LSBLK_PATH" "$_RVDK_LSBLK_TYPE" "$_RVDK_LSBLK_FSTYPE" "$_RVDK_LSBLK_SIZE" "$_RVDK_LSBLK_LABEL"
@@ -457,7 +457,7 @@ EOF
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/bsp.sh"
+source "{REPO_ROOT}/src/lib/bsp.sh"
 _rvdk_bsp_select_root_part "/dev/mmcblk0"
 """
         proc = _run_bash(script, env={"PATH": f"{bin_dir}:{os.environ['PATH']}"})
@@ -483,7 +483,7 @@ _rvdk_bsp_select_root_part "/dev/mmcblk0"
         )
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 _rvdk_strip_fstab_commit <<'EOF'
 {fstab_in.rstrip()}
 EOF
@@ -497,7 +497,7 @@ EOF
     ) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 _rvdk_rewrite_literal "1111-2222" 'aaaa&\\1$b' <<'EOF'
 UUID=1111-2222 / ext4 defaults 0 1
 # comment 1111-2222
@@ -532,7 +532,7 @@ rvdk_resolve_data_mount "/mnt/nvme_data///"
 
         # Verify standalone purge-user.sh fallback stub matches trailing-newline semantics
         purge_stub = tmp_path / "purge_standalone.sh"
-        purge_stub.write_text((REPO_ROOT / "utils" / "purge-user.sh").read_text(encoding="utf-8"), encoding="utf-8")
+        purge_stub.write_text((REPO_ROOT / "src" / "utils" / "purge-user.sh").read_text(encoding="utf-8"), encoding="utf-8")
         stub_proc = _run_bash(
             f"""
 set -Eeuo pipefail
@@ -564,7 +564,7 @@ class TestPurgeUserHelpers:
     def test_validate_src_home_rejects_unsafe_paths(self, bad_path: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/utils/purge-user.sh"
+source "{REPO_ROOT}/src/utils/purge-user.sh"
 if rvdk_purge_validate_src_home "{bad_path}"; then
     exit 1
 fi
@@ -576,7 +576,7 @@ fi
     def test_validate_src_home_accepts_valid_home(self, good_path: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/utils/purge-user.sh"
+source "{REPO_ROOT}/src/utils/purge-user.sh"
 rvdk_purge_validate_src_home "{good_path}"
 """
         proc = _run_bash(script)
@@ -605,7 +605,7 @@ rvdk_purge_validate_src_home "{good_path}"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/utils/purge-user.sh"
+source "{REPO_ROOT}/src/utils/purge-user.sh"
 rvdk_purge_path_is_symlink_free "{real_home}" ".rvdk/config.env"
 ! rvdk_purge_path_is_symlink_free "{sym_file_home}" ".rvdk/config.env"
 ! rvdk_purge_path_is_symlink_free "{sym_dir_home}" ".rvdk/config.env"
@@ -637,7 +637,7 @@ class TestRvdkValidateCidr:
     def test_rejects_malformed_or_octal_cidrs_without_set_e_crash(self, bad_cidr: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rc=0
 rvdk_validate_cidr "{bad_cidr}" || rc=$?
 printf 'RC=%d\\n' "$rc"
@@ -657,7 +657,7 @@ printf 'RC=%d\\n' "$rc"
     def test_accepts_valid_cidrs(self, good_cidr: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_validate_cidr "{good_cidr}"
 """
         proc = _run_bash(script)
@@ -666,7 +666,7 @@ rvdk_validate_cidr "{good_cidr}"
 
 class TestRvdkSyncColdClock:
     def _make_common_with_root_gate_enabled(self, tmp_path: Path) -> Path:
-        src = (REPO_ROOT / "lib" / "common.sh").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "src" / "lib" / "common.sh").read_text(encoding="utf-8")
         needle = '[[ "$(uname -s)" == "Linux" && "${EUID:-$(id -u)}" -eq 0 ]] || return 0'
         assert needle in src
         patched = tmp_path / "common_clock.sh"
@@ -869,7 +869,7 @@ class TestRvdkAssertSafeManagedDir:
     def test_rejects_unsafe_paths(self, bad_path: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_assert_safe_managed_dir "{bad_path}" "TEST_DIR"
 """
         proc = _run_bash(script)
@@ -885,7 +885,7 @@ rvdk_assert_safe_managed_dir "{bad_path}" "TEST_DIR"
         sym_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_assert_safe_managed_dir "{sym_dir}" "RVDK_ENGINE_DIR"
 """
         )
@@ -897,7 +897,7 @@ rvdk_assert_safe_managed_dir "{sym_dir}" "RVDK_ENGINE_DIR"
         home_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 REAL_HOME="{user_home}"
 rvdk_assert_safe_managed_dir "{user_home}" "RVDK_ENGINE_DIR"
 """
@@ -910,7 +910,7 @@ rvdk_assert_safe_managed_dir "{user_home}" "RVDK_ENGINE_DIR"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_assert_safe_managed_dir "{good_path}" "RVDK_ENGINE_DIR"
 """
         )
@@ -922,8 +922,8 @@ class TestLibKit:
     def test_kit_resolve_board_override_clears_dt_inferred_soc_and_factory_user(self) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 export RVDK_DT_MODEL="StarFive VisionFive 2 v1.3B"
 rvdk_kit_resolve --no-cache --board p550 --os debian
 printf 'BOARD=%s\\nSOC=%s\\nUSER=%s\\nOS=%s\\n' \\
@@ -942,12 +942,12 @@ printf 'BOARD=%s\\nSOC=%s\\nUSER=%s\\nOS=%s\\n' \\
     def test_rejects_traversal_in_board_soc_and_resolve_board_dir(self, bad_id: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 export RVDK_DT_MODEL="Unknown"
 rvdk_kit_resolve --no-cache --board "{bad_id}" --soc "{bad_id}" --os debian
 printf 'BOARD=%s|SOC=%s\\n' "$RVDK_BOARD" "$RVDK_SOC"
-if rvdk_resolve_board_dir "{REPO_ROOT}" "{bad_id}"; then
+if rvdk_resolve_board_dir "{REPO_ROOT}/src" "{bad_id}"; then
     exit 1
 fi
 """
@@ -976,8 +976,8 @@ fi
     def test_kit_resolve_all_13_esp32p4_aliases(self, alias: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 rvdk_kit_resolve --no-cache --board "{alias}" --os esp-idf
 printf 'BOARD=%s|SOC=%s|SLUG=%s|TAG=%s|ARCH=%s|MMU=%s|OS=%s\\n' \\
     "$RVDK_BOARD" "$RVDK_SOC" "$RVDK_SOC_SLUG" "$RVDK_BOARD_TAG" "$RVDK_ARCH" "$RVDK_MMU" "$RVDK_OS_ID"
@@ -1001,8 +1001,8 @@ printf 'BOARD=%s|SOC=%s|SLUG=%s|TAG=%s|ARCH=%s|MMU=%s|OS=%s\\n' \\
     def test_kit_resolve_esp32p4_dt_tokens(self, dt_model: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 export RVDK_DT_MODEL="{dt_model}"
 rvdk_kit_resolve --no-cache --os nuttx
 printf 'BOARD=%s|SOC=%s|TAG=%s|ARCH=%s|MMU=%s|OS=%s\\n' \\
@@ -1019,8 +1019,8 @@ printf 'BOARD=%s|SOC=%s|TAG=%s|ARCH=%s|MMU=%s|OS=%s\\n' \\
     def test_kit_resolve_rejects_bare_waveshare_or_p4_dt_tokens(self, bare_dt: str) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 export RVDK_DT_MODEL="{bare_dt}"
 rvdk_kit_resolve --no-cache --os debian
 printf 'BOARD=%s|SOC=%s\\n' "$RVDK_BOARD" "$RVDK_SOC"
@@ -1049,8 +1049,8 @@ exec "{real_uname}" "$@"
         )
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 export RVDK_DT_MODEL="Unknown"
 rvdk_kit_resolve --no-cache --os "{os_name}"
 printf 'ARCH=%s|MMU=%s|OS=%s\\n' "$RVDK_ARCH" "$RVDK_MMU" "$RVDK_OS_ID"
@@ -1080,8 +1080,8 @@ exit 1
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 rvdk_kit_compiler_profile "espressif/esp32p4" "riscv32"
 rvdk_kit_probe_cflags "{fake_cc}"
 rvdk_kit_probe_goriscv64 "{fake_go}"
@@ -1112,8 +1112,8 @@ printf 'AMD64=%s|%s\\n' "$RVDK_TARGET_SLUG" "$RVDK_MABI"
         cache_file = tmp_path / "kit.env"
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/kit.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
 export RVDK_KIT_CACHE_FILE="{cache_file}"
 rvdk_kv_write "{cache_file}" 0644 "test" \\
     "RVDK_KIT_SCHEMA=1" \\
@@ -1141,7 +1141,7 @@ printf 'SRC=%s|ARCH=%s|MMU=%s|SOC=%s|BOARD=%s\\n' \\
         )
 
     def test_kit_resolve_and_normalize_cover_all_17_media_manifests(self) -> None:
-        manifest_paths = sorted((REPO_ROOT / "boards").glob("*/*/media.json"))
+        manifest_paths = sorted((REPO_ROOT / "src" / "boards").glob("*/*/media.json"))
         assert len(manifest_paths) == 17
 
         checks: list[str] = []
@@ -1164,8 +1164,8 @@ printf 'SRC=%s|ARCH=%s|MMU=%s|SOC=%s|BOARD=%s\\n' \\
         script = (
             "set -Eeuo pipefail\n"
             'export RVDK_KIT_CACHE_FILE="/nonexistent"\n'
-            f'source "{REPO_ROOT}/lib/common.sh"\n'
-            f'source "{REPO_ROOT}/lib/kit.sh"\n'
+            f'source "{REPO_ROOT}/src/lib/common.sh"\n'
+            f'source "{REPO_ROOT}/src/lib/kit.sh"\n'
             + "\n".join(checks)
             + "\n"
         )
@@ -1178,8 +1178,8 @@ class TestLibBspAndMotdRiscv32:
     def test_protect_dpkg_and_mmc_labels_skip_cleanly_on_riscv32(self, tmp_path: Path) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/bsp.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/bsp.sh"
 export RVDK_ARCH="riscv32"
 export RVDK_MMU="none"
 export RVDK_SOC="espressif/esp32p4"
@@ -1227,7 +1227,7 @@ esac
         gen = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/motd.sh"
+source "{REPO_ROOT}/src/lib/motd.sh"
 {{
     printf '#!/bin/sh\\n'
     _rvdk_emit_motd_renderer_body
@@ -1260,7 +1260,7 @@ chmod +x "{motd_sh}"
 class TestBootstrapRiscv32AndTuneIot:
     def _make_staged_repo(self, tmp_path: Path) -> tuple[Path, Path]:
         repo = tmp_path / "rvdk"
-        shutil.copytree(REPO_ROOT / "lib", repo / "lib")
+        shutil.copytree(REPO_ROOT / "src" / "lib", repo / "src" / "lib")
         shutil.copy2(REPO_ROOT / "bootstrap.sh", repo / "bootstrap.sh")
         (repo / "bootstrap.sh").chmod(0o755)
 
@@ -1273,7 +1273,7 @@ class TestBootstrapRiscv32AndTuneIot:
             "boards/waveshare/esp32-p4-wifi6/deeptune.sh",
         ):
             _write_exe(
-                repo / rel,
+                repo / "src" / rel,
                 f"""#!/usr/bin/env bash
 printf '%s %s\\n' "{rel}" "$*" >> "{spy_log}"
 exit 0
@@ -1453,7 +1453,7 @@ exit 0
         repo, _ = self._make_staged_repo(tmp_path)
         outside = tmp_path / "outside.sh"
         _write_exe(outside, "#!/usr/bin/env bash\necho ESCAPED\n")
-        (repo / "bsp" / "espressif" / "esp32p4" / "escape.sh").symlink_to(outside)
+        (repo / "src" / "bsp" / "espressif" / "esp32p4" / "escape.sh").symlink_to(outside)
 
         proc = subprocess.run(
             [BASH_BIN, str(repo / "bootstrap.sh"), "bsp/espressif/esp32p4/escape.sh", "--stage-dir", str(tmp_path / "s")],
@@ -1557,8 +1557,8 @@ class TestLibAptAndProgbar:
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/apt.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/apt.sh"
 _rvdk_apt_rewrite_stream "{src_list}" "https"
 """
         )
@@ -1576,8 +1576,8 @@ _rvdk_apt_rewrite_stream "{src_list}" "https"
         reject_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/progbar.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/progbar.sh"
 ! _rvdk_prog_validate_sub_state "/tmp/rvdk-foo"
 ! _rvdk_prog_validate_sub_state "/run/rvdk/.."
 """
@@ -1585,7 +1585,7 @@ source "{REPO_ROOT}/lib/progbar.sh"
         assert reject_proc.returncode == 0, reject_proc.stderr
 
         # Test accepting /run/rvdk/valid.state via a localized /run/rvdk directory check + mocked root/0755 stat
-        progbar_src = (REPO_ROOT / "lib" / "progbar.sh").read_text(encoding="utf-8")
+        progbar_src = (REPO_ROOT / "src" / "lib" / "progbar.sh").read_text(encoding="utf-8")
         needle = '[[ -d "$pdir" && ! -L "$pdir" ]] || return 1'
         assert needle in progbar_src
         fake_run_rvdk = tmp_path / "run" / "rvdk"
@@ -1623,7 +1623,7 @@ esac
         accept_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_progbar}"
 _rvdk_prog_validate_sub_state "/run/rvdk/valid.state"
 """,
@@ -1636,7 +1636,7 @@ class TestRvdkJoinBy:
     def test_empty_single_multichar_and_format_char_safety(self) -> None:
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 printf 'ZERO=<%s>\\n' "$(rvdk_join_by " -> ")"
 printf 'ONE=<%s>\\n' "$(rvdk_join_by " -> " "alpha")"
 printf 'THREE=<%s>\\n' "$(rvdk_join_by " -> " "os/deeptune.sh" "bsp/k1/deeptune.sh" "boards/rv2/deeptune.sh")"
@@ -1757,7 +1757,7 @@ printf 'XDG=%s|LD=%s|BASH_ENV=%s|PROGBAR_LIB=%s|BOARD=%s|TUNE=%s|CACHE=%s\\n' \\
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_sudo_preserve "{BASH_BIN}" "{probe_script}"
 """,
             env=env,
@@ -1794,7 +1794,7 @@ exit 42
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rc=0
 rvdk_sudo_preserve "{BASH_BIN}" "{failing_script}" || rc=$?
 printf 'RC=%d\\n' "$rc"
@@ -1823,7 +1823,7 @@ exit 17
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rc=0
 rvdk_sudo_preserve "{BASH_BIN}" "{failing_script}" || rc=$?
 printf 'RC=%d\\n' "$rc"
@@ -1865,7 +1865,7 @@ exit 0
         p_req = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_require_root "{dummy_target}" --flag
 """,
             env=env,
@@ -1917,7 +1917,7 @@ class TestRvdkBackupFile:
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 export RVDK_BACKUP_ROOT="{backup_root}"
 rvdk_backup_file "{src_file}"
 printf 'MUTATED\n' > "{src_file}"
@@ -1946,7 +1946,7 @@ class TestMotdSecurityAndRendering:
         gen = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/motd.sh"
+source "{REPO_ROOT}/src/lib/motd.sh"
 {{
     printf '#!/bin/sh\\n'
     _rvdk_emit_motd_renderer_body
@@ -1970,13 +1970,13 @@ chmod +x "{motd_sh}"
         for canary_dir in (
             tmp_path / "tmp",
             tmp_path / "etc",
-            eng_dir / "boards",
-            eng_dir / "boards" / "foo",
-            eng_dir / "boards" / "a" / "b" / "c",
-            eng_dir / "boards" / "foo" / "bar;id",
-            eng_dir / "boards" / ".." / ".." / "tmp",
-            eng_dir / "boards" / ".." / "etc",
-            eng_dir / "boards" / "foo" / "..",
+            eng_dir / "src" / "boards",
+            eng_dir / "src" / "boards" / "foo",
+            eng_dir / "src" / "boards" / "a" / "b" / "c",
+            eng_dir / "src" / "boards" / "foo" / "bar;id",
+            eng_dir / "src" / "boards" / ".." / ".." / "tmp",
+            eng_dir / "src" / "boards" / ".." / "etc",
+            eng_dir / "src" / "boards" / "foo" / "..",
         ):
             canary_dir.mkdir(parents=True, exist_ok=True)
             _write_exe(
@@ -2018,7 +2018,7 @@ chmod +x "{motd_sh}"
     def test_environ_awk_rendering_preserves_backslashes_and_escapes(self, tmp_path: Path) -> None:
         motd_sh = self._render_motd_script(tmp_path)
         eng_dir = tmp_path / "engine"
-        quirk_script = eng_dir / "boards" / "acme" / "board_1.2" / "motd-quirks.sh"
+        quirk_script = eng_dir / "src" / "boards" / "acme" / "board_1.2" / "motd-quirks.sh"
         _write_exe(
             quirk_script,
             r"""#!/bin/sh
@@ -2065,7 +2065,7 @@ printf '%s\n' 'hdmi:off\nfusb:on\tirq\\040\x41'
 class TestBootstrapCapabilitiesAndEsp32P4Board:
     def test_deeptune_status_joins_layers_with_multichar_arrow(self, tmp_path: Path) -> None:
         repo = tmp_path / "rvdk"
-        shutil.copytree(REPO_ROOT / "lib", repo / "lib")
+        shutil.copytree(REPO_ROOT / "src" / "lib", repo / "src" / "lib")
         shutil.copy2(REPO_ROOT / "bootstrap.sh", repo / "bootstrap.sh")
         (repo / "bootstrap.sh").chmod(0o755)
         for rel in (
@@ -2073,7 +2073,7 @@ class TestBootstrapCapabilitiesAndEsp32P4Board:
             "bsp/spacemit/k1/deeptune.sh",
             "boards/orangepi/rv2/deeptune.sh",
         ):
-            _write_exe(repo / rel, "#!/usr/bin/env bash\necho \"status:$*\"\n")
+            _write_exe(repo / "src" / rel, "#!/usr/bin/env bash\necho \"status:$*\"\n")
 
         dt_env = tmp_path / "deeptune.env"
         dt_env.write_text('RVDK_TUNE="data"\n', encoding="utf-8")
@@ -2105,25 +2105,25 @@ class TestBootstrapCapabilitiesAndEsp32P4Board:
 
     def test_capability_based_nommu_and_riscv32_checks_without_esp32p4_soc(self, tmp_path: Path) -> None:
         repo = tmp_path / "rvdk"
-        shutil.copytree(REPO_ROOT / "lib", repo / "lib")
+        shutil.copytree(REPO_ROOT / "src" / "lib", repo / "src" / "lib")
         shutil.copy2(REPO_ROOT / "bootstrap.sh", repo / "bootstrap.sh")
         (repo / "bootstrap.sh").chmod(0o755)
 
         spy_log = tmp_path / "cap_spy.log"
         _write_exe(
-            repo / "os" / "bootstrap-apt.sh",
+            repo / "src" / "os" / "bootstrap-apt.sh",
             f"#!/usr/bin/env bash\necho OS_BOOTSTRAP >> '{spy_log}'\nexit 1\n",
         )
         _write_exe(
-            repo / "os" / "deeptune.sh",
+            repo / "src" / "os" / "deeptune.sh",
             f"#!/usr/bin/env bash\necho OS_DEEPTUNE >> '{spy_log}'\nexit 1\n",
         )
         _write_exe(
-            repo / "bsp" / "acme" / "nommu-soc" / "forge.sh",
+            repo / "src" / "bsp" / "acme" / "nommu-soc" / "forge.sh",
             f"#!/usr/bin/env bash\necho BSP_FORGE $* >> '{spy_log}'\n",
         )
         _write_exe(
-            repo / "bsp" / "acme" / "nommu-soc" / "deeptune.sh",
+            repo / "src" / "bsp" / "acme" / "nommu-soc" / "deeptune.sh",
             f"""#!/usr/bin/env bash
 echo BSP_DT $* >> '{spy_log}'
 stage_dir=""
@@ -2233,7 +2233,7 @@ exec "{real_uname}" "$@"
     def test_esp32p4_forge_respects_rvdk_board_and_cli_board_with_default_fallback(
         self, tmp_path: Path
     ) -> None:
-        forge = REPO_ROOT / "bsp" / "espressif" / "esp32p4" / "forge.sh"
+        forge = REPO_ROOT / "src" / "bsp" / "espressif" / "esp32p4" / "forge.sh"
 
         # 1. RVDK_BOARD override
         stage_env = tmp_path / "stage_env"
@@ -2313,7 +2313,7 @@ class TestPhase5BspAndBootstrapHardening:
         (dev_dir / "mmcblk0").write_text("", encoding="utf-8")
         (dev_dir / "mmcblk0p1").write_text("", encoding="utf-8")
 
-        bsp_src = (REPO_ROOT / "lib" / "bsp.sh").read_text(encoding="utf-8")
+        bsp_src = (REPO_ROOT / "src" / "lib" / "bsp.sh").read_text(encoding="utf-8")
         patched_bsp = tmp_path / "bsp_sysfs_test.sh"
         patched_bsp.write_text(
             bsp_src.replace("/sys/block/mmcblk*", f"{sys_block}/mmcblk*")
@@ -2330,7 +2330,7 @@ class TestPhase5BspAndBootstrapHardening:
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 source "{patched_bsp}"
 rvdk_bsp_converge_mmc_root_labels
 """,
@@ -2414,7 +2414,7 @@ exit 0
         p_bad = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 RVDK_BASE_URL="https://rvdk.drewv-labs.dev"
 {fetch_helpers}
 _rvdk_bootstrap_fetch_and_run "install-cli.sh"
@@ -2432,7 +2432,7 @@ _rvdk_bootstrap_fetch_and_run "install-cli.sh"
         p_ok = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 RVDK_BASE_URL="https://rvdk.drewv-labs.dev"
 {fetch_helpers}
 _rvdk_bootstrap_fetch_and_run "install-cli.sh"
@@ -2476,7 +2476,7 @@ class TestPhase6GoMigrationReadiness:
         esc_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_json_escape $'hello "world" \\\\ path\\twith\\nnewline'
 """
         )
@@ -2485,10 +2485,10 @@ rvdk_json_escape $'hello "world" \\\\ path\\twith\\nnewline'
 
     def test_cn_mirror_hosts_consolidated_single_source_of_truth(self) -> None:
         needle = "mirrors\\.tuna\\.tsinghua\\.edu\\.cn"
-        common_text = (REPO_ROOT / "lib" / "common.sh").read_text(encoding="utf-8")
-        apt_text = (REPO_ROOT / "lib" / "apt.sh").read_text(encoding="utf-8")
+        common_text = (REPO_ROOT / "src" / "lib" / "common.sh").read_text(encoding="utf-8")
+        apt_text = (REPO_ROOT / "src" / "lib" / "apt.sh").read_text(encoding="utf-8")
         cli_text = (REPO_ROOT / "install-cli.sh").read_text(encoding="utf-8")
-        owrt_text = (REPO_ROOT / "os" / "bootstrap-openwrt.sh").read_text(encoding="utf-8")
+        owrt_text = (REPO_ROOT / "src" / "os" / "bootstrap-openwrt.sh").read_text(encoding="utf-8")
 
         assert needle in common_text
         assert needle not in apt_text
@@ -2502,7 +2502,7 @@ rvdk_json_escape $'hello "world" \\\\ path\\twith\\nnewline'
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/apt.sh"
+source "{REPO_ROOT}/src/lib/apt.sh"
 tmpf="$(mktemp)"
 trap 'rm -f "$tmpf"' EXIT
 printf 'deb http://mirrors.tuna.tsinghua.edu.cn/debian trixie main\\n' > "$tmpf"

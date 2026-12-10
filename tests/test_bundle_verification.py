@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PG18_FORGE = REPO_ROOT / "postgresql" / "18-6-io_uring" / "forge.sh"
-NTFY_FORGE = REPO_ROOT / "mods" / "ntfy" / "forge.sh"
-BUNDLE_CATALOG = REPO_ROOT / "catalog" / "bundles.json"
+PG18_FORGE = REPO_ROOT / "src" / "mods" / "postgresql" / "18-6-io_uring" / "forge.sh"
+NTFY_FORGE = REPO_ROOT / "src" / "mods" / "ntfy" / "forge.sh"
+BUNDLE_CATALOG = REPO_ROOT / "src" / "catalog" / "bundles.json"
 README_PATH = REPO_ROOT / "README.md"
 
 VALID_TEST_SHA256 = "a" * 64
@@ -338,8 +338,8 @@ class TestFailFastUnpinnedPolicy:
         pg_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-_REPO_ROOT="{REPO_ROOT}"
+source "{REPO_ROOT}/src/lib/common.sh"
+_REPO_ROOT="{REPO_ROOT}/src"
 RVDK_BUNDLE_CATALOG="{cat_file}"
 {_extract_bash_function(PG18_FORGE, "_pg_pinned_bundle_sha256")}
 printf 'HIT=%s\\n' "$(_pg_pinned_bundle_sha256 starfive-jh7110 postgresql18-6-io_uring-starfive-jh7110.tar.zst)"
@@ -357,8 +357,8 @@ printf 'MISS=%s\\n' "$(_pg_pinned_bundle_sha256 sifive-p550 postgresql18-6-io_ur
         ntfy_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-_REPO_ROOT="{REPO_ROOT}"
+source "{REPO_ROOT}/src/lib/common.sh"
+_REPO_ROOT="{REPO_ROOT}/src"
 RVDK_BUNDLE_CATALOG="{cat_file}"
 NTFY_VERSION="2.38.1"
 {_extract_bash_function(NTFY_FORGE, "_ntfy_pinned_bundle_sha256")}
@@ -391,8 +391,8 @@ printf 'MISS=%s\\n' "$(_ntfy_pinned_bundle_sha256 sifive-p550 ntfy-2.38.1-sifive
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-_REPO_ROOT="{REPO_ROOT}"
+source "{REPO_ROOT}/src/lib/common.sh"
+_REPO_ROOT="{REPO_ROOT}/src"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="{target_slug}"
@@ -455,8 +455,8 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-_REPO_ROOT="{REPO_ROOT}"
+source "{REPO_ROOT}/src/lib/common.sh"
+_REPO_ROOT="{REPO_ROOT}/src"
 rvdk_prog() {{ :; }}
 NTFY_VERSION="2.38.1"
 TARGET_SLUG="{target_slug}"
@@ -526,8 +526,8 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-_REPO_ROOT="{REPO_ROOT}"
+source "{REPO_ROOT}/src/lib/common.sh"
+_REPO_ROOT="{REPO_ROOT}/src"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="starfive-jh7110"
@@ -594,8 +594,8 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-_REPO_ROOT="{REPO_ROOT}"
+source "{REPO_ROOT}/src/lib/common.sh"
+_REPO_ROOT="{REPO_ROOT}/src"
 rvdk_prog() {{ :; }}
 NTFY_VERSION="2.38.1"
 TARGET_SLUG="starfive-jh7110"
@@ -668,7 +668,7 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
         empty_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="starfive-jh7110"
@@ -705,7 +705,7 @@ rvdk_register_cleanup _rvdk_pg_cleanup
         http_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="starfive-jh7110"
@@ -773,7 +773,7 @@ class TestPinnedSha256Verification:
         # 1. Pinned lookup match succeeds, strips -dbgsym_, promotes .deb files, writes manifest
         pass_script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="starfive-jh7110"
@@ -818,7 +818,7 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
         # 2. Pinned lookup mismatch fails closed and leaves existing repo_dir untouched
         fail_script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="starfive-jh7110"
@@ -884,7 +884,7 @@ rvdk_register_cleanup _rvdk_pg_cleanup
         pass_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 NTFY_VERSION="2.38.1"
 TARGET_SLUG="starfive-jh7110"
@@ -933,7 +933,7 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
         fail_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 NTFY_VERSION="2.38.1"
 TARGET_SLUG="starfive-jh7110"
@@ -988,7 +988,7 @@ rvdk_register_cleanup _rvdk_ntfy_cleanup
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="starfive-jh7110"
@@ -1113,7 +1113,7 @@ class TestPg18IsolatedStaging:
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
 TARGET_SLUG="starfive-jh7110"
@@ -1165,7 +1165,7 @@ rvdk_register_cleanup _rvdk_pg_cleanup
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 LOCAL_REPO_DIR="{tmp_path / 'debs'}"
 {_extract_bash_function(PG18_FORGE, "_pg_verify_local_repo_debs")}
 _pg_verify_local_repo_debs "{stage_dir}"

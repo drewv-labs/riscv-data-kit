@@ -203,9 +203,9 @@ _REPO_ROOT="${CANDIDATE_ROOT:-$ENGINE_DIR}"
 
 # @RVDK_INLINE_LIBS: common
 if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
-    if [[ -n "$_REPO_ROOT" && -f "${_REPO_ROOT}/lib/common.sh" ]]; then
-        # shellcheck source=lib/common.sh
-        source "${_REPO_ROOT}/lib/common.sh"
+    if [[ -n "$_REPO_ROOT" && -f "${_REPO_ROOT}/src/lib/common.sh" ]]; then
+        # shellcheck source=src/lib/common.sh
+        source "${_REPO_ROOT}/src/lib/common.sh"
     else
         log_info()  { printf "\033[1;36m[RVDK]\033[0m %s\n" "$1"; }
         log_ok()    { printf "\033[1;32m  [OK]\033[0m %s\n" "$1"; }
@@ -390,10 +390,10 @@ case "${1:-}" in
         shift
         _UNINSTALL_ARGS=()
         [[ "$_UNINSTALL_SUB" == "purge" ]] && _UNINSTALL_ARGS+=("--purge")
-        if [[ -n "$CANDIDATE_ROOT" && -f "${CANDIDATE_ROOT}/utils/uninstall.sh" ]]; then
-            exec bash "${CANDIDATE_ROOT}/utils/uninstall.sh" ${_UNINSTALL_ARGS[@]+"${_UNINSTALL_ARGS[@]}"} "$@"
-        elif [[ -f "${ENGINE_DIR}/utils/uninstall.sh" ]]; then
-            exec bash "${ENGINE_DIR}/utils/uninstall.sh" ${_UNINSTALL_ARGS[@]+"${_UNINSTALL_ARGS[@]}"} "$@"
+        if [[ -n "$CANDIDATE_ROOT" && -f "${CANDIDATE_ROOT}/src/utils/uninstall.sh" ]]; then
+            exec bash "${CANDIDATE_ROOT}/src/utils/uninstall.sh" ${_UNINSTALL_ARGS[@]+"${_UNINSTALL_ARGS[@]}"} "$@"
+        elif [[ -f "${ENGINE_DIR}/src/utils/uninstall.sh" ]]; then
+            exec bash "${ENGINE_DIR}/src/utils/uninstall.sh" ${_UNINSTALL_ARGS[@]+"${_UNINSTALL_ARGS[@]}"} "$@"
         else
             rvdk_sync_cold_clock
             _rvdk_bootstrap_fetch_and_run "utils/uninstall.sh" ${_UNINSTALL_ARGS[@]+"${_UNINSTALL_ARGS[@]}"} "$@"
@@ -402,9 +402,9 @@ case "${1:-}" in
         ;;
 esac
 
-if [[ "${EUID:-$(id -u)}" -ne 0 && -n "$CANDIDATE_ROOT" && -d "${CANDIDATE_ROOT}/bsp" ]]; then
+if [[ "${EUID:-$(id -u)}" -ne 0 && -n "$CANDIDATE_ROOT" && -d "${CANDIDATE_ROOT}/src/bsp" ]]; then
     LOCAL_ROOT="$CANDIDATE_ROOT"
-elif [[ -n "$CANDIDATE_ROOT" && -d "${CANDIDATE_ROOT}/bsp" ]] && ! [[ "$CANDIDATE_ROOT" == */.rvdk/engine && "$CANDIDATE_ROOT" != "$ENGINE_DIR" ]]; then
+elif [[ -n "$CANDIDATE_ROOT" && -d "${CANDIDATE_ROOT}/src/bsp" ]] && ! [[ "$CANDIDATE_ROOT" == */.rvdk/engine && "$CANDIDATE_ROOT" != "$ENGINE_DIR" ]]; then
     LOCAL_ROOT="$CANDIDATE_ROOT"
     if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
         if [[ ! -L /usr/local/bin/rvdk ]]; then
@@ -436,19 +436,21 @@ else
     LOCAL_ROOT="$ENGINE_DIR"
 fi
 
+SRC_ROOT="${LOCAL_ROOT}/src"
+
 # Load Core Runtime & Kit Inference Libraries
 if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
-    if [[ -f "${LOCAL_ROOT}/lib/common.sh" ]]; then
-        # shellcheck source=lib/common.sh
-        source "${LOCAL_ROOT}/lib/common.sh"
+    if [[ -f "${SRC_ROOT}/lib/common.sh" ]]; then
+        # shellcheck source=src/lib/common.sh
+        source "${SRC_ROOT}/lib/common.sh"
     fi
 fi
 if [[ -z "${_RVDK_KIT_SH_LOADED:-}" ]]; then
-    if [[ -f "${LOCAL_ROOT}/lib/kit.sh" ]]; then
-        # shellcheck source=lib/kit.sh
-        source "${LOCAL_ROOT}/lib/kit.sh"
+    if [[ -f "${SRC_ROOT}/lib/kit.sh" ]]; then
+        # shellcheck source=src/lib/kit.sh
+        source "${SRC_ROOT}/lib/kit.sh"
     else
-        log_fatal "Missing RVDK Kit library: ${LOCAL_ROOT}/lib/kit.sh"
+        log_fatal "Missing RVDK Kit library: ${SRC_ROOT}/lib/kit.sh"
     fi
 fi
 
@@ -466,7 +468,7 @@ esac
 # 2.1 `rvdk flash [list | purge-cached-images [--target <board>] | <board> <medium> <disk_or_flags...>]` (Host macOS/Linux Media Flashers)
 if [[ "${1:-}" == "flash" ]]; then
     shift
-    FLASH_LIB="${LOCAL_ROOT}/lib/flash.sh"
+    FLASH_LIB="${SRC_ROOT}/lib/flash.sh"
     [[ ! -f "$FLASH_LIB" ]] && log_fatal "Flash library not found: ${FLASH_LIB}"
     if [[ $# -eq 0 ]]; then
         exec bash "$FLASH_LIB" list
@@ -477,7 +479,7 @@ fi
 # 2.1b `rvdk ssh-install [<local_dir>] <user@host> [options]` (Host macOS/Linux SSH Engine Push)
 if [[ "${1:-}" == "ssh-install" ]]; then
     shift
-    SSH_INSTALL_SCRIPT="${LOCAL_ROOT}/utils/ssh-install.sh"
+    SSH_INSTALL_SCRIPT="${SRC_ROOT}/utils/ssh-install.sh"
     [[ ! -f "$SSH_INSTALL_SCRIPT" ]] && log_fatal "SSH installer script not found: ${SSH_INSTALL_SCRIPT}"
     exec bash "$SSH_INSTALL_SCRIPT" --default-src "$LOCAL_ROOT" "$@"
 fi
@@ -514,11 +516,11 @@ EOF
     if [[ "$KIT_MODE" == "env" ]]; then
         rvdk_kit_print_env
     elif [[ "$KIT_MODE" == "json" ]]; then
-        rvdk_kit_print_json "$LOCAL_ROOT"
+        rvdk_kit_print_json "$SRC_ROOT"
     elif [[ "$KIT_MODE" == "motd" ]]; then
-        rvdk_kit_print_summary "$LOCAL_ROOT" --motd
+        rvdk_kit_print_summary "$SRC_ROOT" --motd
     else
-        rvdk_kit_print_summary "$LOCAL_ROOT"
+        rvdk_kit_print_summary "$SRC_ROOT"
     fi
     exit 0
 fi
@@ -526,7 +528,7 @@ fi
 # 2.3 `rvdk storage [status|grow|shrink|autotune]`
 if [[ "${1:-}" == "storage" ]]; then
     shift
-    STORAGE_SCRIPT="${LOCAL_ROOT}/utils/storage.sh"
+    STORAGE_SCRIPT="${SRC_ROOT}/utils/storage.sh"
     [[ ! -f "$STORAGE_SCRIPT" ]] && log_fatal "Storage utility script not found: ${STORAGE_SCRIPT}"
     exec bash "$STORAGE_SCRIPT" "$@"
 fi
@@ -552,7 +554,7 @@ if [[ "${1:-}" == "quirk" || "${1:-}" == "quirks" ]]; then
 
     print_quirks_for_board() {
         local b_id="$1"
-        local q_dir="${LOCAL_ROOT}/boards/${b_id}/quirks"
+        local q_dir="${SRC_ROOT}/boards/${b_id}/quirks"
         printf "\033[1;36m[RVDK:QUIRK]\033[0m Quirks for board '%s':\n" "$b_id"
         local found="false"
         local qf qn qsum
@@ -572,9 +574,9 @@ if [[ "${1:-}" == "quirk" || "${1:-}" == "quirks" ]]; then
         if [[ -n "${RVDK_BOARD:-}" ]]; then
             print_quirks_for_board "$RVDK_BOARD"
         else
-            for bd in "${LOCAL_ROOT}"/boards/*/*; do
+            for bd in "${SRC_ROOT}"/boards/*/*; do
                 [[ -d "${bd}/quirks" ]] || continue
-                print_quirks_for_board "${bd#"${LOCAL_ROOT}"/boards/}"
+                print_quirks_for_board "${bd#"${SRC_ROOT}"/boards/}"
             done
         fi
         exit 0
@@ -602,7 +604,7 @@ EOF
         log_fatal "Invalid quirk identifier: '${QUIRK_NAME}'."
     fi
     QUIRK_ARGS=("${QUIRK_REST[@]:1}")
-    QUIRK_SCRIPT="${LOCAL_ROOT}/boards/${RVDK_BOARD}/quirks/${QUIRK_NAME}.sh"
+    QUIRK_SCRIPT="${SRC_ROOT}/boards/${RVDK_BOARD}/quirks/${QUIRK_NAME}.sh"
     if [[ ! -f "$QUIRK_SCRIPT" ]]; then
         print_quirks_for_board "$RVDK_BOARD" >&2
         log_fatal "Quirk '${QUIRK_NAME}' not found for board '${RVDK_BOARD}'."
@@ -630,11 +632,11 @@ _rvdk_dispatch_direct_script() {
         log_fatal "Invalid BSP/board script subcommand: '${subcmd}' (expected bsp/<vendor>/<soc>/<script>.sh, boards/<vendor>/<board>/<script>.sh, or boards/<vendor>/<board>/quirks/<quirk>.sh)"
     fi
 
-    local target="${LOCAL_ROOT}/${subcmd}"
-    [[ -f "$target" ]] || log_fatal "Script not found under ${LOCAL_ROOT}: ${subcmd}"
+    local target="${SRC_ROOT}/${subcmd}"
+    [[ -f "$target" ]] || log_fatal "Script not found under ${SRC_ROOT}: ${subcmd}"
 
     local root_real target_real
-    root_real="$(resolve_script_path "$LOCAL_ROOT")"
+    root_real="$(resolve_script_path "$SRC_ROOT")"
     target_real="$(resolve_script_path "$target")"
     if [[ "$target_real" != "${root_real}/bsp/"* && "$target_real" != "${root_real}/boards/"* ]]; then
         log_fatal "Symlink escape outside ${root_real} rejected: ${subcmd}"
@@ -956,7 +958,7 @@ if [[ "$MODULE" == utils/* ]]; then
     if [[ "$MODULE" == *".."* ]]; then
         log_fatal "Invalid utility path: ${MODULE}"
     fi
-    TARGET_UTIL="${LOCAL_ROOT}/${MODULE%.sh}.sh"
+    TARGET_UTIL="${SRC_ROOT}/${MODULE%.sh}.sh"
     [[ ! -f "$TARGET_UTIL" ]] && log_fatal "Utility script not found: ${TARGET_UTIL}"
     exec bash "$TARGET_UTIL" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
 fi
@@ -968,7 +970,7 @@ if [[ "$WANT_SUB_HELP" == "true" ]]; then
             exit 0
             ;;
         os)
-            exec bash "${LOCAL_ROOT}/os/bootstrap-apt.sh" --help
+            exec bash "${SRC_ROOT}/os/bootstrap-apt.sh" --help
             ;;
         deeptune)
             _dt_help_args=()
@@ -985,18 +987,24 @@ if [[ "$WANT_SUB_HELP" == "true" ]]; then
                 [[ -n "$_dt_help_script" ]] || continue
                 bash "$_dt_help_script" --help
                 _dt_help_printed="true"
-            done < <(rvdk_collect_deeptune_scripts "$LOCAL_ROOT")
+            done < <(rvdk_collect_deeptune_scripts "$SRC_ROOT")
             [[ "$_dt_help_printed" == "true" ]] || print_cli_help
             exit 0
             ;;
-        postgresql)
-            exec bash "${LOCAL_ROOT}/postgresql/latest/forge.sh" --help
+        postgresql|mods/postgresql)
+            exec bash "${SRC_ROOT}/mods/postgresql/latest/forge.sh" --help
             ;;
-        mods/*|postgresql/*)
+        postgresql/*)
             if [[ "$MODULE" == *".."* ]]; then
                 log_fatal "Invalid module path: ${MODULE}"
             fi
-            exec bash "${LOCAL_ROOT}/${MODULE}/forge.sh" --help
+            exec bash "${SRC_ROOT}/mods/${MODULE}/forge.sh" --help
+            ;;
+        mods/*)
+            if [[ "$MODULE" == *".."* ]]; then
+                log_fatal "Invalid module path: ${MODULE}"
+            fi
+            exec bash "${SRC_ROOT}/${MODULE}/forge.sh" --help
             ;;
     esac
 fi
@@ -1010,7 +1018,7 @@ _rvdk_guard_nommu_modules() {
             log_fatal "Option '--with-tailscale' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): Tailscale requires a Go linux/riscv64 runtime and MMU-backed Linux networking."
         fi
         case "$MODULE" in
-            postgresql|postgresql/*)
+            postgresql|postgresql/*|mods/postgresql|mods/postgresql/*)
                 log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): PostgreSQL (18.7 io_uring / 19.0 base) requires riscv64 with hardware MMU (Sv39/Sv48/Sv57) and NVMe/LVM storage."
                 ;;
             mods/nvme-4kn|mods/nvme-4kn/*|mods/btrfs-raid|mods/btrfs-raid/*|mods/nfs-vault|mods/nfs-vault/*)
@@ -1098,8 +1106,8 @@ if [[ "$MODULE" == "deeptune" && "$DEEPTUNE_STATUS_ONLY" == "true" ]]; then
 
     DT_LAYERS=()
     while IFS= read -r s; do
-        [[ -n "$s" ]] && DT_LAYERS+=("${s#"${LOCAL_ROOT}"/}")
-    done < <(rvdk_collect_deeptune_scripts "$LOCAL_ROOT")
+        [[ -n "$s" ]] && DT_LAYERS+=("${s#"${SRC_ROOT}"/}")
+    done < <(rvdk_collect_deeptune_scripts "$SRC_ROOT")
     if (( ${#DT_LAYERS[@]} > 0 )); then
         LAYERS_STR="$(rvdk_join_by " -> " "${DT_LAYERS[@]}")"
     else
@@ -1115,8 +1123,8 @@ if [[ "$MODULE" == "deeptune" && "$DEEPTUNE_STATUS_ONLY" == "true" ]]; then
 
     _dt_status_args=("status")
     [[ -n "$STAGE_DIR" ]] && _dt_status_args+=("--stage-dir" "$STAGE_DIR")
-    [[ -f "${LOCAL_ROOT}/bsp/${SOC_PATH}/deeptune.sh" ]] && bash "${LOCAL_ROOT}/bsp/${SOC_PATH}/deeptune.sh" "${_dt_status_args[@]}"
-    [[ -n "$BOARD_PATH" && -f "${LOCAL_ROOT}/boards/${BOARD_PATH}/deeptune.sh" ]] && bash "${LOCAL_ROOT}/boards/${BOARD_PATH}/deeptune.sh" "${_dt_status_args[@]}"
+    [[ -f "${SRC_ROOT}/bsp/${SOC_PATH}/deeptune.sh" ]] && bash "${SRC_ROOT}/bsp/${SOC_PATH}/deeptune.sh" "${_dt_status_args[@]}"
+    [[ -n "$BOARD_PATH" && -f "${SRC_ROOT}/boards/${BOARD_PATH}/deeptune.sh" ]] && bash "${SRC_ROOT}/boards/${BOARD_PATH}/deeptune.sh" "${_dt_status_args[@]}"
     exit 0
 fi
 
@@ -1139,13 +1147,13 @@ resolve_os_script() {
 }
 
 if [[ "$WANT_SUB_HELP" == "true" && "$MODULE" == "bsp" ]]; then
-    BSP_SCRIPT="$(resolve_os_script "${LOCAL_ROOT}/bsp/${SOC_PATH}")" || log_fatal "Missing BSP script for ${SOC_PATH} (${OS_ID})"
+    BSP_SCRIPT="$(resolve_os_script "${SRC_ROOT}/bsp/${SOC_PATH}")" || log_fatal "Missing BSP script for ${SOC_PATH} (${OS_ID})"
     exec bash "$BSP_SCRIPT" --help
 fi
 
 rvdk_sync_cold_clock
 
-export RVDK_APT_LIB="${LOCAL_ROOT}/lib/apt.sh"
+export RVDK_APT_LIB="${SRC_ROOT}/lib/apt.sh"
 _RVDK_OWN_APT_STAMP=""
 if [[ -z "${RVDK_APT_STAMP_FILE:-}" ]]; then
     _RVDK_OWN_APT_STAMP="/run/rvdk-apt-$$.stamp"
@@ -1165,7 +1173,7 @@ sync_apt_stamp() {
     fi
 }
 
-export RVDK_PROGBAR_LIB="${LOCAL_ROOT}/lib/progbar.sh"
+export RVDK_PROGBAR_LIB="${SRC_ROOT}/lib/progbar.sh"
 if [[ -z "${_RVDK_PROGBAR_SH_LOADED:-}" ]]; then
     if [[ -f "$RVDK_PROGBAR_LIB" ]]; then
         # shellcheck disable=SC1090
@@ -1218,12 +1226,12 @@ run_kit_deeptune() {
     local s
     while IFS= read -r s; do
         [[ -n "$s" ]] && dt_scripts+=("$s")
-    done < <(rvdk_collect_deeptune_scripts "$LOCAL_ROOT")
+    done < <(rvdk_collect_deeptune_scripts "$SRC_ROOT")
 
     local exec_scripts=()
     local rel
     for s in ${dt_scripts[@]+"${dt_scripts[@]}"}; do
-        rel="${s#"${LOCAL_ROOT}"/}"
+        rel="${s#"${SRC_ROOT}"/}"
         if [[ "$rel" == os/deeptune*.sh ]] && [[ -n "$STAGE_DIR" || ! -d /proc/sys || "$OS_ID" == "esp-idf" || "$OS_ID" == "nuttx" ]]; then
             log_skip "Skipping ${rel} (stage-dir mode or Linux /proc/sys unavailable)"
             continue
@@ -1258,7 +1266,7 @@ run_kit_deeptune() {
         local l_next=$(( base_pct + (span_pct * (idx + 1)) / count ))
         local l_span=$(( l_next - l_base ))
         (( l_span < 1 )) && l_span=1
-        rel="${s#"${LOCAL_ROOT}"/}"
+        rel="${s#"${SRC_ROOT}"/}"
         rel_layers+=("$rel")
 
         local layer_args=("--tune" "$tune_label")
@@ -1314,7 +1322,7 @@ run_optional_deeptune() {
 run_optional_tailscale() {
     local base_pct="${1:-80}"
     local span_pct="${2:-20}"
-    local ts_script="${LOCAL_ROOT}/mods/tailscale/forge.sh"
+    local ts_script="${SRC_ROOT}/mods/tailscale/forge.sh"
     [[ ! -f "$ts_script" ]] && log_fatal "Tailscale module not found: ${ts_script}"
     sync_apt_stamp
     log_rvdk "Optional Add-On: Tailscale Mesh VPN (${ts_script})..."
@@ -1357,7 +1365,7 @@ case "$MODULE" in
         else
             S1_SPAN=55; S2_BASE=55; S2_SPAN=45
         fi
-        BSP_SCRIPT="$(resolve_os_script "${LOCAL_ROOT}/bsp/${SOC_PATH}")" || log_fatal "Missing BSP script for ${SOC_PATH} (${OS_ID})"
+        BSP_SCRIPT="$(resolve_os_script "${SRC_ROOT}/bsp/${SOC_PATH}")" || log_fatal "Missing BSP script for ${SOC_PATH} (${OS_ID})"
         if [[ "${RVDK_MMU:-}" == "none" || "${RVDK_ARCH:-}" == "riscv32" || "$OS_ID" == "esp-idf" || "$OS_ID" == "nuttx" || "$OS_ID" == "buildroot" || "$OS_ID" == "linux-nommu" ]]; then
             log_skip "Skipping os/bootstrap-apt.sh for ${SOC_PATH} (os=${OS_ID}, arch=${RVDK_ARCH:-unknown}, mmu=${RVDK_MMU:-unknown})"
             local_bsp_span=100
@@ -1367,7 +1375,7 @@ case "$MODULE" in
                 ${COMMON_STAGE_ARGS[@]+"${COMMON_STAGE_ARGS[@]}"} \
                 ${BSP_STAGE_ARGS[@]+"${BSP_STAGE_ARGS[@]}"}
         else
-            OS_SCRIPT="$(resolve_os_script "${LOCAL_ROOT}/os")" || log_fatal "Missing OS script for ${OS_ID}"
+            OS_SCRIPT="$(resolve_os_script "${SRC_ROOT}/os")" || log_fatal "Missing OS script for ${OS_ID}"
             if bsp_requests_pre_os_order "$BSP_SCRIPT"; then
                 log_rvdk "Stage 1/2: Silicon BSP Pre-OS Hardening (${BSP_SCRIPT})..."
                 RVDK_PROG_BASE=0 RVDK_PROG_SPAN="$S1_SPAN" bash "$BSP_SCRIPT" \
@@ -1412,7 +1420,7 @@ case "$MODULE" in
             run_addon_tail
             rvdk_prog 100 "OS stage skipped (non-APT target)"
         else
-            OS_SCRIPT="$(resolve_os_script "${LOCAL_ROOT}/os")" || log_fatal "Missing OS script for ${OS_ID}"
+            OS_SCRIPT="$(resolve_os_script "${SRC_ROOT}/os")" || log_fatal "Missing OS script for ${OS_ID}"
             bash "$OS_SCRIPT" \
                 ${COMMON_STAGE_ARGS[@]+"${COMMON_STAGE_ARGS[@]}"} \
                 ${OS_STAGE_ARGS[@]+"${OS_STAGE_ARGS[@]}"}
@@ -1421,15 +1429,15 @@ case "$MODULE" in
         fi
         ;;
     bsp)
-        BSP_SCRIPT="$(resolve_os_script "${LOCAL_ROOT}/bsp/${SOC_PATH}")" || log_fatal "Missing BSP script for ${SOC_PATH} (${OS_ID})"
+        BSP_SCRIPT="$(resolve_os_script "${SRC_ROOT}/bsp/${SOC_PATH}")" || log_fatal "Missing BSP script for ${SOC_PATH} (${OS_ID})"
         bash "$BSP_SCRIPT" \
             ${COMMON_STAGE_ARGS[@]+"${COMMON_STAGE_ARGS[@]}"} \
             ${BSP_STAGE_ARGS[@]+"${BSP_STAGE_ARGS[@]}"}
         run_addon_tail
         rvdk_prog 100 "Silicon BSP converged"
         ;;
-    postgresql)
-        bash "${LOCAL_ROOT}/postgresql/latest/forge.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
+    postgresql|mods/postgresql)
+        bash "${SRC_ROOT}/mods/postgresql/latest/forge.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
         run_addon_tail
         rvdk_prog 100 "PostgreSQL 18.7 converged"
         ;;
@@ -1437,7 +1445,11 @@ case "$MODULE" in
         if [[ "$MODULE" == *".."* ]]; then
             log_fatal "Invalid module path: ${MODULE}"
         fi
-        TARGET_MOD="${LOCAL_ROOT}/${MODULE}/forge.sh"
+        if [[ "$MODULE" == postgresql/* ]]; then
+            TARGET_MOD="${SRC_ROOT}/mods/${MODULE}/forge.sh"
+        else
+            TARGET_MOD="${SRC_ROOT}/${MODULE}/forge.sh"
+        fi
         [[ ! -f "$TARGET_MOD" ]] && log_fatal "Module script not found: ${TARGET_MOD}"
         if [[ "$MODULE" == "mods/tailscale" && -n "$TS_AUTHKEY_CLI" ]]; then
             TS_AUTHKEY="$TS_AUTHKEY_CLI" bash "$TARGET_MOD" ${TS_EXTRA_ARGS[@]+"${TS_EXTRA_ARGS[@]}"} ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}

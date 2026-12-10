@@ -1,4 +1,4 @@
-"""Unit and regression tests for tools/rvdk_ci.py."""
+"""Unit and regression tests for src/tools/rvdk_ci.py."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ ALT_SHA256 = "b" * 64
 
 
 def _load_rvdk_ci() -> ModuleType:
-    ci_path = REPO_ROOT / "tools" / "rvdk_ci.py"
+    ci_path = REPO_ROOT / "src" / "tools" / "rvdk_ci.py"
     spec = importlib.util.spec_from_file_location("rvdk_ci", ci_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -53,8 +53,8 @@ def _make_manifest_repo(
     manifest_overrides: Mapping[str, object] | None = None,
     omit_keys: tuple[str, ...] = (),
 ) -> Path:
-    (tmp_path / "bsp" / "demo" / "soc1").mkdir(parents=True)
-    board_dir = tmp_path / "boards" / "demo" / "board1"
+    (tmp_path / "src" / "bsp" / "demo" / "soc1").mkdir(parents=True)
+    board_dir = tmp_path / "src" / "boards" / "demo" / "board1"
     board_dir.mkdir(parents=True)
     (board_dir / "flash-sd.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
 
@@ -387,8 +387,8 @@ class TestRenderStandaloneScript:
     def test_inlines_libs_strips_shebang_and_dead_stubs_and_is_idempotent(
         self, tmp_path: Path
     ) -> None:
-        lib_dir = tmp_path / "lib"
-        lib_dir.mkdir()
+        lib_dir = tmp_path / "src" / "lib"
+        lib_dir.mkdir(parents=True)
         (lib_dir / "alpha.sh").write_text(
             "#!/usr/bin/env bash\n_RVDK_ALPHA_SH_LOADED=1\nalpha_fn() { echo alpha; }\n",
             encoding="utf-8",
@@ -436,10 +436,10 @@ class TestRenderStandaloneScript:
     @pytest.mark.parametrize(
         "rel_path",
         [
-            "utils/purge-user.sh",
-            "mods/nvme-4kn/forge.sh",
-            "mods/btrfs-raid/forge.sh",
-            "os/bootstrap-ubuntu.sh",
+            "src/utils/purge-user.sh",
+            "src/mods/nvme-4kn/forge.sh",
+            "src/mods/btrfs-raid/forge.sh",
+            "src/os/bootstrap-ubuntu.sh",
         ],
     )
     def test_real_repo_scripts_render_with_valid_syntax_and_no_stub_clobber(
@@ -471,17 +471,17 @@ class TestWave1SecurityAndIdempotencyInvariants:
                 if stripped.startswith("#"):
                     continue
                 assert "armbian.chi.auroradev.org" not in line, f"{sh_path}:{lineno}: {line}"
-        assert "https://apt.armbian.com" in (REPO_ROOT / "lib" / "apt.sh").read_text(encoding="utf-8")
+        assert "https://apt.armbian.com" in (REPO_ROOT / "src" / "lib" / "apt.sh").read_text(encoding="utf-8")
         assert "https://apt.armbian.com" in (REPO_ROOT / "install-cli.sh").read_text(encoding="utf-8")
 
     def test_nvme_secondary_fs_label_default_fits_xfs_limit(self) -> None:
-        nvme_text = (REPO_ROOT / "mods" / "nvme-4kn" / "forge.sh").read_text(encoding="utf-8")
+        nvme_text = (REPO_ROOT / "src" / "mods" / "nvme-4kn" / "forge.sh").read_text(encoding="utf-8")
         assert 'SECONDARY_FS_LABEL="${CLI_SEC_LABEL:-RVDK_SEC}"' in nvme_text
         assert 'SECONDARY_FS_LABEL="${CLI_SEC_LABEL:-RVDK_SECONDARY}"' not in nvme_text
 
     def test_pg18_and_ntfy_bundle_and_wal_hardening(self) -> None:
-        pg_text = (REPO_ROOT / "postgresql" / "18-6-io_uring" / "forge.sh").read_text(encoding="utf-8")
-        ntfy_text = (REPO_ROOT / "mods" / "ntfy" / "forge.sh").read_text(encoding="utf-8")
+        pg_text = (REPO_ROOT / "src" / "mods" / "postgresql" / "18-6-io_uring" / "forge.sh").read_text(encoding="utf-8")
+        ntfy_text = (REPO_ROOT / "src" / "mods" / "ntfy" / "forge.sh").read_text(encoding="utf-8")
 
         assert "df -BG --output=size" in pg_text
         assert "df -BG --output=avail" not in pg_text
@@ -491,20 +491,20 @@ class TestWave1SecurityAndIdempotencyInvariants:
         assert "Refusing to fetch remote .sha256 sidecar over insecure non-HTTPS URL" in ntfy_text
 
     def test_tailscale_tarball_regex_and_gro_systemd_unit(self) -> None:
-        ts_text = (REPO_ROOT / "mods" / "tailscale" / "forge.sh").read_text(encoding="utf-8")
+        ts_text = (REPO_ROOT / "src" / "mods" / "tailscale" / "forge.sh").read_text(encoding="utf-8")
         assert r"^tailscale_[0-9A-Za-z._-]+_(riscv64|amd64|arm64|arm)\.tgz$" in ts_text
         assert "rvdk-tailscale-gro.service" in ts_text
 
     def test_bootstrap_apt_has_no_static_pub_only_dns_clobber(self) -> None:
-        apt_text = (REPO_ROOT / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
+        apt_text = (REPO_ROOT / "src" / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
         assert "static_pub_only" not in apt_text
 
     def test_no_declare_dash_f_in_core_libs_or_entrypoints(self) -> None:
         targets = [
-            *sorted((REPO_ROOT / "lib").glob("*.sh")),
+            *sorted((REPO_ROOT / "src" / "lib").glob("*.sh")),
             REPO_ROOT / "bootstrap.sh",
             REPO_ROOT / "install-cli.sh",
-            *sorted((REPO_ROOT / "utils").glob("*.sh")),
+            *sorted((REPO_ROOT / "src" / "utils").glob("*.sh")),
         ]
         for path in targets:
             text = path.read_text(encoding="utf-8")
@@ -514,7 +514,7 @@ class TestWave1SecurityAndIdempotencyInvariants:
         license_lines = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8").splitlines()
         assert license_lines[2] == "Copyright (c) 2026 DREW-V Labs"
 
-        bootstrap_apt_text = (REPO_ROOT / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
+        bootstrap_apt_text = (REPO_ROOT / "src" / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
         assert "armbian.chi.auroradev.org" not in bootstrap_apt_text
         assert "apt.armbian.com" in "\n".join(bootstrap_apt_text.splitlines()[:15])
 
@@ -569,8 +569,8 @@ class TestWave1SecurityAndIdempotencyInvariants:
 
         script = (
             "set -Eeuo pipefail\n"
-            f'source "{REPO_ROOT / "lib" / "common.sh"}"\n'
-            f'source "{REPO_ROOT / "lib" / "apt.sh"}"\n'
+            f'source "{REPO_ROOT / "src" / "lib" / "common.sh"}"\n'
+            f'source "{REPO_ROOT / "src" / "lib" / "apt.sh"}"\n'
             "rvdk_sync_cold_clock() {\n"
             f'    echo called >> "{sync_log}"\n'
             + (f'    printf "%s" "{synced_epoch}" > "{epoch_file}"\n' if synced_epoch else "")
@@ -632,7 +632,7 @@ class TestWave1SecurityAndIdempotencyInvariants:
 
         script = (
             "set -Eeuo pipefail\n"
-            f'source "{REPO_ROOT / "lib" / "apt.sh"}"\n'
+            f'source "{REPO_ROOT / "src" / "lib" / "apt.sh"}"\n'
             "export _RVDK_APT_MIRRORS_CHECKED=1\n"
             'export RVDK_NO_APT_UPDATE="0"\n'
             f'export RVDK_APT_STAMP_FILE="{stamp_file}"\n'
@@ -694,8 +694,8 @@ class TestSudoDashEBan:
 
     def test_bundle_dist_rejects_sudo_dash_e_after_inlining(self, tmp_path: Path) -> None:
         repo = tmp_path / "repo"
-        (repo / "lib").mkdir(parents=True)
-        (repo / "lib" / "badlib.sh").write_text(
+        (repo / "src" / "lib").mkdir(parents=True)
+        (repo / "src" / "lib" / "badlib.sh").write_text(
             "#!/usr/bin/env bash\n"
             "_RVDK_BADLIB_SH_LOADED=1\n"
             "run_bad() {\n"
@@ -717,7 +717,7 @@ class TestSudoDashEBan:
 
 class TestKitBoardAliasSync:
     def test_repo_kit_aliases_stay_in_sync_with_all_17_manifests(self) -> None:
-        manifests = sorted((REPO_ROOT / "boards").glob("*/*/media.json"))
+        manifests = sorted((REPO_ROOT / "src" / "boards").glob("*/*/media.json"))
         assert len(manifests) == 17
         assert rvdk_ci.check_kit_board_aliases(REPO_ROOT) == []
 
@@ -725,14 +725,14 @@ class TestKitBoardAliasSync:
         self, tmp_path: Path
     ) -> None:
         repo = tmp_path / "repo"
-        (repo / "lib").mkdir(parents=True)
-        shutil.copy2(REPO_ROOT / "lib" / "kit.sh", repo / "lib" / "kit.sh")
-        shutil.copy2(REPO_ROOT / "lib" / "flash.sh", repo / "lib" / "flash.sh")
+        (repo / "src" / "lib").mkdir(parents=True)
+        shutil.copy2(REPO_ROOT / "src" / "lib" / "kit.sh", repo / "src" / "lib" / "kit.sh")
+        shutil.copy2(REPO_ROOT / "src" / "lib" / "flash.sh", repo / "src" / "lib" / "flash.sh")
 
         # Copy one valid manifest first and confirm clean pass
-        p550_dir = repo / "boards" / "sifive" / "p550"
+        p550_dir = repo / "src" / "boards" / "sifive" / "p550"
         p550_dir.mkdir(parents=True)
-        shutil.copy2(REPO_ROOT / "boards" / "sifive" / "p550" / "media.json", p550_dir / "media.json")
+        shutil.copy2(REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "media.json", p550_dir / "media.json")
         assert rvdk_ci.check_kit_board_aliases(repo) == []
 
         # Drift 1: tag mismatch in manifest vs lib/kit.sh
@@ -743,8 +743,8 @@ class TestKitBoardAliasSync:
         assert any("p550_drift" in e for e in errs_tag), errs_tag
 
         # Restore p550 manifest, then add unmapped board manifest
-        shutil.copy2(REPO_ROOT / "boards" / "sifive" / "p550" / "media.json", p550_dir / "media.json")
-        drift_dir = repo / "boards" / "acme" / "driftboard"
+        shutil.copy2(REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "media.json", p550_dir / "media.json")
+        drift_dir = repo / "src" / "boards" / "acme" / "driftboard"
         drift_dir.mkdir(parents=True)
         (drift_dir / "media.json").write_text(
             json.dumps(
@@ -766,9 +766,9 @@ class TestKitBoardAliasSync:
         assert any("acme/driftboard" in e and "soc" in e for e in errs_missing), errs_missing
 
         # Remove unmapped board, drift lib/flash.sh alias dict
-        shutil.rmtree(repo / "boards" / "acme")
-        flash_text = (repo / "lib" / "flash.sh").read_text(encoding="utf-8")
-        (repo / "lib" / "flash.sh").write_text(
+        shutil.rmtree(repo / "src" / "boards" / "acme")
+        flash_text = (repo / "src" / "lib" / "flash.sh").read_text(encoding="utf-8")
+        (repo / "src" / "lib" / "flash.sh").write_text(
             flash_text.replace('"p550": "sifive/p550",', '"p550": "acme/wrong",', 1),
             encoding="utf-8",
         )
@@ -778,11 +778,11 @@ class TestKitBoardAliasSync:
 
 class TestConsolidatedCommonHelpersBundling:
     def test_flash_sh_bundle_inlines_common_rewriters_without_duplicates(self) -> None:
-        raw = (REPO_ROOT / "lib" / "flash.sh").read_text(encoding="utf-8")
+        raw = (REPO_ROOT / "src" / "lib" / "flash.sh").read_text(encoding="utf-8")
         assert "_rvdk_flash_strip_fstab_commit()" not in raw
         assert "_rvdk_flash_rewrite_literal()" not in raw
 
-        bsp_raw = (REPO_ROOT / "lib" / "bsp.sh").read_text(encoding="utf-8")
+        bsp_raw = (REPO_ROOT / "src" / "lib" / "bsp.sh").read_text(encoding="utf-8")
         assert "_rvdk_bsp_strip_fstab_commit()" not in bsp_raw
         assert "_rvdk_bsp_rewrite_literal()" not in bsp_raw
 
@@ -802,8 +802,8 @@ class TestBundleCatalogAndSudoAllowlistCI:
         assert rvdk_ci.check_sudo_preserve_allowlists(REPO_ROOT) == []
 
     def test_check_bundle_catalog_rejects_bad_schema_sha_and_bundle(self, tmp_path: Path) -> None:
-        cat_dir = tmp_path / "catalog"
-        cat_dir.mkdir()
+        cat_dir = tmp_path / "src" / "catalog"
+        cat_dir.mkdir(parents=True)
         cat_file = cat_dir / "bundles.json"
 
         # Valid catalog with pinned entry
@@ -859,19 +859,19 @@ class TestBundleCatalogAndSudoAllowlistCI:
         self, tmp_path: Path
     ) -> None:
         repo = tmp_path / "repo"
-        (repo / "lib").mkdir(parents=True)
-        (repo / "os").mkdir(parents=True)
-        common_src = (REPO_ROOT / "lib" / "common.sh").read_text(encoding="utf-8")
-        (repo / "lib" / "common.sh").write_text(common_src, encoding="utf-8")
-        (repo / "os" / "bootstrap-apt.sh").write_text(
-            (REPO_ROOT / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8"),
+        (repo / "src" / "lib").mkdir(parents=True)
+        (repo / "src" / "os").mkdir(parents=True)
+        common_src = (REPO_ROOT / "src" / "lib" / "common.sh").read_text(encoding="utf-8")
+        (repo / "src" / "lib" / "common.sh").write_text(common_src, encoding="utf-8")
+        (repo / "src" / "os" / "bootstrap-apt.sh").write_text(
+            (REPO_ROOT / "src" / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
         assert rvdk_ci.check_sudo_preserve_allowlists(repo) == []
 
         # Drift inline fallback allowlist in os/bootstrap-apt.sh
-        apt_txt = (repo / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
-        (repo / "os" / "bootstrap-apt.sh").write_text(
+        apt_txt = (repo / "src" / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
+        (repo / "src" / "os" / "bootstrap-apt.sh").write_text(
             apt_txt.replace("RVDK_NO_PROGBAR", "RVDK_NO_PROGBAR RVDK_BASE_URL", 1),
             encoding="utf-8",
         )

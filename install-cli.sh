@@ -59,9 +59,9 @@ fi
 
 # @RVDK_INLINE_LIBS: common
 if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
-    if [[ -n "$_REPO_ROOT" && -f "${_REPO_ROOT}/lib/common.sh" ]]; then
-        # shellcheck source=lib/common.sh
-        source "${_REPO_ROOT}/lib/common.sh"
+    if [[ -n "$_REPO_ROOT" && -f "${_REPO_ROOT}/src/lib/common.sh" ]]; then
+        # shellcheck source=src/lib/common.sh
+        source "${_REPO_ROOT}/src/lib/common.sh"
     else
         log_info()  { printf "\033[1;36m[RVDK:CLI]\033[0m %s\n" "$1"; }
         log_ok()    { printf "\033[1;32m  [OK]\033[0m %s\n" "$1"; }
@@ -255,7 +255,7 @@ if [[ -n "$LOCAL_SRC_DIR" ]]; then
         log_fatal "Invalid --from-local directory (missing or symlink): '${LOCAL_SRC_DIR}'."
     fi
     LOCAL_SRC_DIR="$(cd "$LOCAL_SRC_DIR" && pwd)"
-    if [[ ! -f "${LOCAL_SRC_DIR}/bootstrap.sh" || ! -f "${LOCAL_SRC_DIR}/install-cli.sh" || ! -f "${LOCAL_SRC_DIR}/lib/common.sh" ]]; then
+    if [[ ! -f "${LOCAL_SRC_DIR}/bootstrap.sh" || ! -f "${LOCAL_SRC_DIR}/install-cli.sh" || ! -f "${LOCAL_SRC_DIR}/src/lib/common.sh" ]]; then
         log_fatal "--from-local directory '${LOCAL_SRC_DIR}' is missing RVDK engine entrypoints."
     fi
 fi
@@ -456,14 +456,14 @@ chmod 0755 "$ENGINE_DIR"
 chmod +x \
     "${ENGINE_DIR}/bootstrap.sh" \
     "${ENGINE_DIR}/install-cli.sh" \
-    "${ENGINE_DIR}"/lib/*.sh \
-    "${ENGINE_DIR}"/os/*.sh \
-    "${ENGINE_DIR}"/bsp/*/*/*.sh \
-    "${ENGINE_DIR}"/boards/*/*/*.sh \
-    "${ENGINE_DIR}"/boards/*/*/quirks/*.sh \
-    "${ENGINE_DIR}"/postgresql/*/forge.sh \
-    "${ENGINE_DIR}"/mods/*/forge.sh \
-    "${ENGINE_DIR}"/utils/*.sh 2>/dev/null || true
+    "${ENGINE_DIR}"/src/lib/*.sh \
+    "${ENGINE_DIR}"/src/os/*.sh \
+    "${ENGINE_DIR}"/src/bsp/*/*/*.sh \
+    "${ENGINE_DIR}"/src/boards/*/*/*.sh \
+    "${ENGINE_DIR}"/src/boards/*/*/quirks/*.sh \
+    "${ENGINE_DIR}"/src/mods/postgresql/*/forge.sh \
+    "${ENGINE_DIR}"/src/mods/*/forge.sh \
+    "${ENGINE_DIR}"/src/utils/*.sh 2>/dev/null || true
 
 # Promote & retire any legacy ~/.rvdk user-home directory into system space
 if [[ -d "$LEGACY_HOME_RVDK" && "$ENGINE_DIR" != "${LEGACY_HOME_RVDK}/engine" ]]; then
@@ -488,9 +488,9 @@ if [[ -d "$LEGACY_HOME_RVDK" && "$ENGINE_DIR" != "${LEGACY_HOME_RVDK}/engine" ]]
 fi
 
 # Persist /etc/rvdk/kit.env cache on Linux target nodes right away if recognized
-if [[ "$(uname -s)" == "Linux" && -f "${ENGINE_DIR}/lib/kit.sh" ]]; then
-    # shellcheck source=lib/kit.sh
-    source "${ENGINE_DIR}/lib/kit.sh"
+if [[ "$(uname -s)" == "Linux" && -f "${ENGINE_DIR}/src/lib/kit.sh" ]]; then
+    # shellcheck source=src/lib/kit.sh
+    source "${ENGINE_DIR}/src/lib/kit.sh"
     rvdk_kit_resolve --refresh || true
 fi
 

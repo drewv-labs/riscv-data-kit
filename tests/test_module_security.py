@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PG18_FORGE = REPO_ROOT / "postgresql" / "18-6-io_uring" / "forge.sh"
-NTFY_FORGE = REPO_ROOT / "mods" / "ntfy" / "forge.sh"
-TAILSCALE_FORGE = REPO_ROOT / "mods" / "tailscale" / "forge.sh"
+PG18_FORGE = REPO_ROOT / "src" / "mods" / "postgresql" / "18-6-io_uring" / "forge.sh"
+NTFY_FORGE = REPO_ROOT / "src" / "mods" / "ntfy" / "forge.sh"
+TAILSCALE_FORGE = REPO_ROOT / "src" / "mods" / "tailscale" / "forge.sh"
 
 
 def _find_bash() -> str:
@@ -163,7 +163,7 @@ class TestPg18BuildUserSymlinkIsolation:
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 BUILD_USER="_apt"
 LOCAL_REPO_DIR="{repo_dir}"
 {_pg18_helpers_src()}
@@ -229,7 +229,7 @@ _pg_stage_built_debs "{work_dir}" "{repo_dir}"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 BUILD_USER="_apt"
 LOCAL_REPO_DIR="{repo_dir}"
 {_pg18_helpers_src()}
@@ -284,7 +284,7 @@ _pg_stage_built_debs "{work_dir}" "{repo_dir}"
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 PG_LIB_ROOT="{pg_lib}"
 LOCAL_REPO_DIR="{repo_dir}"
 LOCAL_LIST="{tmp_path}/rvdk-local-pgdg.list"
@@ -331,7 +331,7 @@ update_local_repo
         local_list = tmp_path / "rvdk-local-pgdg.list"
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 PG_LIB_ROOT="{pg_lib}"
 LOCAL_REPO_DIR="{repo_dir}"
 LOCAL_LIST="{local_list}"
@@ -365,7 +365,7 @@ class TestPg18LocalRepoManifestTamperDetection:
 
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 LOCAL_REPO_DIR="{repo_dir}"
 {_pg18_helpers_src()}
 _pg_write_debs_manifest "{repo_dir}"
@@ -391,7 +391,7 @@ _pg_write_debs_manifest "{repo_dir}"
         verify = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 LOCAL_REPO_DIR="{repo_dir}"
 {_pg18_helpers_src()}
 _pg_verify_debs_manifest "{repo_dir}"
@@ -456,7 +456,7 @@ _pg_verify_debs_manifest "{repo_dir}"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 LOCAL_REPO_DIR="{repo_dir}"
 {_pg18_helpers_src()}
 _pg_verify_debs_manifest "{repo_dir}"
@@ -487,7 +487,7 @@ _pg_verify_debs_manifest "{repo_dir}"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 PG_VERSION="18"
 LOCAL_REPO_DIR="{repo_dir}"
 {_pg18_helpers_src()}
@@ -530,7 +530,7 @@ printf 'VERIFIED=%s\\n' "$HAVE_VERIFIED_LOCAL_DEBS"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 PG_LIB_ROOT="{tmp_path}"
 LOCAL_REPO_DIR="{repo_dir}"
 LOCAL_LIST="{local_list}"
@@ -582,7 +582,7 @@ update_local_repo
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 PG_LIB_ROOT="{tmp_path}"
 LOCAL_REPO_DIR="{repo_dir}"
 LOCAL_LIST="{local_list}"
@@ -636,7 +636,7 @@ class TestNtfyAndTailscaleHardening:
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 {fn_src}
 _ntfy_stage_built_binary "{stage_root}" "{dst_bin}"
 """,
@@ -694,7 +694,7 @@ _ntfy_stage_built_binary "{stage_root}" "{dst_bin}"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 {fn_src}
 _ntfy_stage_built_binary "{stage_root}" "{dst_bin}"
 """,
@@ -811,7 +811,7 @@ exec "{real_tar}" "${{args[@]}}"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 LOCAL_BUNDLE="{bundle}"
 _NTFY_TMP_EXTRACT="{extract_dir}"
 {fn_src}
@@ -886,7 +886,7 @@ exec "{real_tar}" "$@"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 CACHED_TGZ="{tgz_path}"
 _TS_TMP_EXTRACT="{extract_dir}"
 {localized_block}
@@ -915,7 +915,7 @@ _TS_TMP_EXTRACT="{extract_dir}"
         sym_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 CACHED_TGZ="{sym_tgz}"
 _TS_TMP_EXTRACT="{sym_extract}"
 {localized_block}
@@ -940,7 +940,7 @@ _TS_TMP_EXTRACT="{sym_extract}"
         sym_dir_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 CACHED_TGZ="{sym_dir_tgz}"
 _TS_TMP_EXTRACT="{sym_dir_extract}"
 {localized_block}
@@ -977,7 +977,7 @@ _TS_TMP_EXTRACT="{sym_dir_extract}"
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 BUILD_DIR="{build_dir}"
 _NTFY_TMP_PKG="{pkg_dir}"
 {stage_cfg_block}
@@ -1005,7 +1005,7 @@ _NTFY_TMP_PKG="{pkg_dir}"
         ext_proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 LOCAL_BUNDLE="/tmp/test-bundle.tar.zst"
 _NTFY_TMP_EXTRACT="{ext_dir}"
 {extract_guard_block}
@@ -1017,13 +1017,13 @@ _NTFY_TMP_EXTRACT="{ext_dir}"
 
 
 OWNED_PRIV_BOUNDARY_SCRIPTS: list[tuple[Path, list[str], str, str]] = [
-    (REPO_ROOT / "os" / "bootstrap-apt.sh", ["--distro", "debian"], "RVDK_APT_DISTRO_DEFAULT", "debian"),
-    (REPO_ROOT / "os" / "bootstrap-openwrt.sh", ["--hostname", "r2s-gw"], "RVDK_KEEP_VENDOR_MIRRORS", "1"),
-    (REPO_ROOT / "os" / "deeptune.sh", ["--tune", "iot"], "RVDK_TUNE", "iot"),
-    (REPO_ROOT / "boards" / "sifive" / "p550" / "quirks" / "fusb.sh", ["off"], "RVDK_BOARD", "sifive/p550"),
-    (REPO_ROOT / "boards" / "sifive" / "p550" / "quirks" / "hdmi.sh", ["off"], "RVDK_SOC", "eswin/eic7700x"),
-    (REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh", ["--tune", "iot"], "RVDK_TUNE", "iot"),
-    (REPO_ROOT / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh", ["disable"], "RVDK_NO_PROGBAR", "1"),
+    (REPO_ROOT / "src" / "os" / "bootstrap-apt.sh", ["--distro", "debian"], "RVDK_APT_DISTRO_DEFAULT", "debian"),
+    (REPO_ROOT / "src" / "os" / "bootstrap-openwrt.sh", ["--hostname", "r2s-gw"], "RVDK_KEEP_VENDOR_MIRRORS", "1"),
+    (REPO_ROOT / "src" / "os" / "deeptune.sh", ["--tune", "iot"], "RVDK_TUNE", "iot"),
+    (REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "quirks" / "fusb.sh", ["off"], "RVDK_BOARD", "sifive/p550"),
+    (REPO_ROOT / "src" / "boards" / "sifive" / "p550" / "quirks" / "hdmi.sh", ["off"], "RVDK_SOC", "eswin/eic7700x"),
+    (REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "deeptune.sh", ["--tune", "iot"], "RVDK_TUNE", "iot"),
+    (REPO_ROOT / "src" / "boards" / "waveshare" / "esp32-p4-wifi6" / "quirks" / "c6-sdio.sh", ["disable"], "RVDK_NO_PROGBAR", "1"),
 ]
 
 
@@ -1243,7 +1243,7 @@ class TestOsAndBoardPrivilegeBoundary:
 
         standalone_target = tmp_path / "standalone" / "deeptune.sh"
         standalone_target.parent.mkdir()
-        shutil.copy2(REPO_ROOT / "os" / "deeptune.sh", standalone_target)
+        shutil.copy2(REPO_ROOT / "src" / "os" / "deeptune.sh", standalone_target)
 
         env = {
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -1276,7 +1276,7 @@ class TestOsAndBoardPrivilegeBoundary:
 
 class TestBootstrapAptNetGuardPersistenceAndChroot:
     def _extract_net_guard_block(self, root_dir: Path, nft_bin: Path) -> str:
-        apt_text = (REPO_ROOT / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
+        apt_text = (REPO_ROOT / "src" / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
         match = re.search(
             r"(?ms)^# 4\. RVDK IPv4 IP-OPTIONS PREROUTING DROP GUARD.*?^(?=# =+\n# 5\. UNIFIED RVDK LOGIN HEADER)",
             apt_text,
@@ -1388,7 +1388,7 @@ exit 0
         guard_block = self._extract_net_guard_block(root_dir, nft_bin)
         run_script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 SKIP_NET_GUARD="false"
 {guard_block}
@@ -1494,7 +1494,7 @@ exit 1
         guard_block = self._extract_net_guard_block(root_dir, nft_bin)
         run_script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 SKIP_NET_GUARD="false"
 {guard_block}
@@ -1537,8 +1537,8 @@ SKIP_NET_GUARD="false"
             "#!/usr/bin/env bash\nprintf 'System has not been booted with systemd\\n' >&2\nexit 1\n",
         )
 
-        apt_text = (REPO_ROOT / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
-        debloat_fn = _extract_bash_function(REPO_ROOT / "os" / "bootstrap-apt.sh", "run_headless_debloat")
+        apt_text = (REPO_ROOT / "src" / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
+        debloat_fn = _extract_bash_function(REPO_ROOT / "src" / "os" / "bootstrap-apt.sh", "run_headless_debloat")
         debloat_fn = debloat_fn.replace("/etc/", f"{root_dir}/etc/").replace(
             "/run/systemd/system", f"{root_dir}/run/systemd/system"
         )
@@ -1548,7 +1548,7 @@ SKIP_NET_GUARD="false"
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
         script = f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 KEEP_GUI="false"
 DISTRO_FLAVOR="debian"
@@ -1599,7 +1599,7 @@ class TestPhase5SudoPreservePrivilegeBoundary:
         proc = _run_bash(
             f"""
 set -Eeuo pipefail
-source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_sudo_preserve true
 """,
             env=env,
@@ -1616,7 +1616,7 @@ class TestBootstrapAptUserPasswordPolicy:
     """Verify Option-2 user password policy: prompt on TTY only when no SSH keys exist."""
 
     def _extract_user_section(self) -> str:
-        apt_text = (REPO_ROOT / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
+        apt_text = (REPO_ROOT / "src" / "os" / "bootstrap-apt.sh").read_text(encoding="utf-8")
         match = re.search(
             r"(?ms)^# 1\. USER, SSH KEYS, PASSWORD POLICY, GROUPS & NOPASSWD SUDO PROVISIONING.*?^(?=# =+\n# 2\. HOSTNAME CONFIGURATION)",
             apt_text,
@@ -1846,7 +1846,7 @@ DEFAULT_GROUPS=()
 
     def test_bootstrap_and_openwrt_accept_password_policy_flags(self) -> None:
         boot_txt = (REPO_ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-        owrt_txt = (REPO_ROOT / "os" / "bootstrap-openwrt.sh").read_text(encoding="utf-8")
+        owrt_txt = (REPO_ROOT / "src" / "os" / "bootstrap-openwrt.sh").read_text(encoding="utf-8")
         assert "--prompt-password|--no-prompt-password|--lock-password|" in boot_txt
         assert 'PROMPT_PASSWORD="auto"' in owrt_txt
         assert "--no-prompt-password|--lock-password)" in owrt_txt
@@ -1857,12 +1857,12 @@ class TestRvdkSshInstall:
 
     def _make_fake_rvdk_checkout(self, root: Path) -> Path:
         checkout = root / "rvdk-src"
-        (checkout / "lib").mkdir(parents=True)
+        (checkout / "src" / "lib").mkdir(parents=True)
         (checkout / ".venv" / "bin").mkdir(parents=True)
         (checkout / ".git").mkdir(parents=True)
         (checkout / "__pycache__").mkdir(parents=True)
         (checkout / "bootstrap.sh").write_text("#!/usr/bin/env bash\necho rvdk-boot\n", encoding="utf-8")
-        (checkout / "lib" / "common.sh").write_text("# common\n", encoding="utf-8")
+        (checkout / "src" / "lib" / "common.sh").write_text("# common\n", encoding="utf-8")
         (checkout / ".rvdk-version").write_text("deadbee-dirty\n", encoding="utf-8")
         (checkout / ".venv" / "bin" / "python").write_text("mac-bin\n", encoding="utf-8")
         (checkout / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
@@ -1959,7 +1959,7 @@ TMPDIR="{remote_tmp}" eval "$cmd"
         staged_entries = set(staged_list.read_text(encoding="utf-8").splitlines())
         assert "bootstrap.sh" in staged_entries
         assert "install-cli.sh" in staged_entries
-        assert "lib" in staged_entries
+        assert "src" in staged_entries
         # Heavy/host-specific artifacts must be excluded by default
         assert ".venv" not in staged_entries
         assert ".git" not in staged_entries
@@ -1998,7 +1998,7 @@ TMPDIR="{remote_tmp}" eval "$cmd"
         proc = subprocess.run(
             [
                 "bash",
-                str(REPO_ROOT / "utils" / "ssh-install.sh"),
+                str(REPO_ROOT / "src" / "utils" / "ssh-install.sh"),
                 str(checkout),
                 "operator@192.0.2.10",
                 "--with-git",

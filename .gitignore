@@ -18,7 +18,7 @@ config.env
 *.tmp
 *.bak
 
-# Python Bytecode & Tooling Caches (tools/rvdk_ci.py, uv, ruff, pytest)
+# Python Bytecode & Tooling Caches (src/tools/rvdk_ci.py, uv, ruff, pytest)
 __pycache__/
 *.py[cod]
 .venv/

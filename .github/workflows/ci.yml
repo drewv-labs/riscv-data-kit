@@ -25,13 +25,13 @@ jobs:
         run: uv sync --frozen
 
       - name: Run Ruff lint on Python tooling and tests
-        run: uv run --frozen ruff check tools tests
+        run: uv run --frozen ruff check src/tools tests
 
       - name: Run basedpyright static type check on Python tooling and tests
-        run: uv run --frozen basedpyright tools tests
+        run: uv run --frozen basedpyright src/tools tests
 
       - name: Run RVDK manifest, symlink, syntax, ShellCheck, bundler & security checks
-        run: uv run --frozen python3 tools/rvdk_ci.py --check
+        run: uv run --frozen python3 src/tools/rvdk_ci.py --check
 
       - name: Run unit and shell library regression suite
         run: uv run --frozen pytest -v

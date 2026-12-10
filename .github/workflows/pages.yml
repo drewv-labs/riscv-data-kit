@@ -22,13 +22,13 @@ jobs:
 
       - name: Validate manifests, symlinks, agnosticism & ShellCheck
         run: |
-          python3 tools/rvdk_ci.py --check
+          python3 src/tools/rvdk_ci.py --check
           find . -path './.git' -prune -o -path './_site' -prune -o -name '*.sh' -type f -print0 \
             | xargs -0 shellcheck -x -S warning
 
       - name: Bundle standalone endpoints and dereference symlinks
         run: |
-          python3 tools/rvdk_ci.py --bundle-dist _site
+          python3 src/tools/rvdk_ci.py --bundle-dist _site
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

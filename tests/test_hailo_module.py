@@ -1,4 +1,4 @@
-"""Unit & security tests for RVDK Layer 3 Hailo NPU module (mods/hailo/forge.sh)."""
+"""Unit & security tests for RVDK Layer 3 Hailo NPU module (src/mods/hailo/forge.sh)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOOTSTRAP_SH = REPO_ROOT / "bootstrap.sh"
-HAILO_FORGE = REPO_ROOT / "mods" / "hailo" / "forge.sh"
-BUNDLE_CATALOG = REPO_ROOT / "catalog" / "bundles.json"
+HAILO_FORGE = REPO_ROOT / "src" / "mods" / "hailo" / "forge.sh"
+BUNDLE_CATALOG = REPO_ROOT / "src" / "catalog" / "bundles.json"
 
 
 def _find_bash() -> str:

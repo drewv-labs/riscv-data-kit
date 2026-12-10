@@ -27,9 +27,9 @@ from types import ModuleType
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-STORAGE_SH = REPO_ROOT / "utils" / "storage.sh"
-BTRFS_RAID_FORGE = REPO_ROOT / "mods" / "btrfs-raid" / "forge.sh"
-NVME_4KN_FORGE = REPO_ROOT / "mods" / "nvme-4kn" / "forge.sh"
+STORAGE_SH = REPO_ROOT / "src" / "utils" / "storage.sh"
+BTRFS_RAID_FORGE = REPO_ROOT / "src" / "mods" / "btrfs-raid" / "forge.sh"
+NVME_4KN_FORGE = REPO_ROOT / "src" / "mods" / "nvme-4kn" / "forge.sh"
 
 
 def _find_bash() -> str:
@@ -91,7 +91,7 @@ exec "{real_uname}" "$@"
 
 
 def _load_rvdk_ci() -> ModuleType:
-    ci_path = REPO_ROOT / "tools" / "rvdk_ci.py"
+    ci_path = REPO_ROOT / "src" / "tools" / "rvdk_ci.py"
     spec = importlib.util.spec_from_file_location("rvdk_ci", ci_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
