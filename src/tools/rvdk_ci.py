@@ -76,6 +76,7 @@ BINARY_EXTENSIONS = {
     ".xz",
     ".gz",
     ".bz2",
+    ".7z",
     ".img",
 }
 
@@ -186,6 +187,7 @@ def check_manifests(repo_root: Path) -> list[str]:
     required_keys = {"schema_version", "board", "tag", "name", "soc", "default_os", "media", "quirks"}
     seen_tags: dict[str, str] = {}
     sha256_re = re.compile(r"^[0-9a-f]{64}$")
+    md5_re = re.compile(r"^[0-9a-f]{32}$")
 
     for m_str in manifest_paths:
         m_path = Path(m_str)
@@ -235,14 +237,28 @@ def check_manifests(repo_root: Path) -> list[str]:
                 if not isinstance(spec, dict):
                     errors.append(f"{rel}: media.{med_key} must be an object")
                     continue
-                min_image_mib = spec.get("min_image_mib")
-                if min_image_mib is not None and (
-                    not isinstance(min_image_mib, int)
-                    or isinstance(min_image_mib, bool)
-                    or min_image_mib <= 0
+                for int_field in ("min_image_mib", "min_size_gib", "max_safe_gib"):
+                    int_val = spec.get(int_field)
+                    if int_val is not None and (
+                        not isinstance(int_val, int)
+                        or isinstance(int_val, bool)
+                        or int_val <= 0
+                    ):
+                        errors.append(
+                            f"{rel}: media.{med_key}.{int_field}={int_val!r} must be a positive integer"
+                        )
+                for bool_field in ("require_512b_sector", "gpt_fixup", "regenerate_root_uuid", "emmc_uboot_boot0"):
+                    bool_val = spec.get(bool_field)
+                    if bool_val is not None and not isinstance(bool_val, bool):
+                        errors.append(
+                            f"{rel}: media.{med_key}.{bool_field}={bool_val!r} must be a boolean"
+                        )
+                extracted_md5 = spec.get("extracted_md5")
+                if extracted_md5 is not None and (
+                    not isinstance(extracted_md5, str) or not md5_re.match(extracted_md5)
                 ):
                     errors.append(
-                        f"{rel}: media.{med_key}.min_image_mib={min_image_mib!r} must be a positive integer"
+                        f"{rel}: media.{med_key}.extracted_md5 must be a 32-character lowercase hex MD5 digest"
                     )
                 script_rel = spec.get("script")
                 if script_rel and not (m_path.parent / script_rel).is_file():
@@ -259,6 +275,38 @@ def check_manifests(repo_root: Path) -> list[str]:
                         errors.append(
                             f"{rel}: media.{med_key}.{sha_field} must be a 64-character lowercase hex SHA-256 digest"
                         )
+                has_parts = "parts" in spec
+                parts_valid = False
+                if has_parts:
+                    parts = spec.get("parts")
+                    if not isinstance(parts, list) or not parts:
+                        errors.append(f"{rel}: media.{med_key}.parts must be a non-empty array")
+                    else:
+                        part_errs_before = len(errors)
+                        for idx, part in enumerate(parts):
+                            p_pfx = f"{rel}: media.{med_key}.parts[{idx}]"
+                            if not isinstance(part, dict):
+                                errors.append(f"{p_pfx} must be an object")
+                                continue
+                            p_name = part.get("name")
+                            if (
+                                not isinstance(p_name, str)
+                                or not p_name.strip()
+                                or "/" in p_name
+                                or "\\" in p_name
+                                or p_name in (".", "..")
+                                or ".." in p_name
+                            ):
+                                errors.append(f"{p_pfx}.name={p_name!r} must be a safe non-empty filename")
+                            p_url = part.get("url")
+                            if not isinstance(p_url, str) or not p_url.startswith("https://"):
+                                errors.append(f"{p_pfx}.url must be an https:// URL")
+                            p_sha = part.get("sha256")
+                            if not isinstance(p_sha, str) or not sha256_re.match(p_sha):
+                                errors.append(
+                                    f"{p_pfx}.sha256 must be a 64-character lowercase hex SHA-256 digest"
+                                )
+                        parts_valid = len(errors) == part_errs_before
                 if eff_mode in ("raw", "uboot_ext4"):
                     if spec.get("fallback_url") and not spec.get("fallback_sha256"):
                         errors.append(f"{rel}: media.{med_key} defines 'fallback_url' without 'fallback_sha256'")
@@ -266,14 +314,20 @@ def check_manifests(repo_root: Path) -> list[str]:
                     if has_image:
                         if not isinstance(spec.get("image"), str) or not spec["image"].strip():
                             errors.append(f"{rel}: media.{med_key}.image must be a non-empty string")
-                        if not spec.get("sha256"):
+                        if not spec.get("sha256") and not has_parts:
                             errors.append(
                                 f"{rel}: media.{med_key} ({eff_mode}) declares 'image' without pinned 'sha256'"
                             )
-                    if not has_image and not spec.get("sha256") and not spec.get("fallback_sha256"):
+                    elif has_parts:
+                        errors.append(
+                            f"{rel}: media.{med_key} ({eff_mode}) declares 'parts' without target 'image' filename"
+                        )
+                    if not has_image and not has_parts and not spec.get("sha256") and not spec.get("fallback_sha256"):
                         errors.append(
                             f"{rel}: media.{med_key} ({eff_mode}) requires pinned 'sha256' (or 'fallback_sha256')"
                         )
+                    elif has_parts and not parts_valid and not spec.get("sha256"):
+                        pass
 
         quirks = data.get("quirks")
         if not isinstance(quirks, list):

@@ -5,6 +5,100 @@
   "name": "Milk-V Titan (DP1000)",
   "soc": "ultrarisc/dp1000",
   "default_os": "ubuntu-24.04",
-  "media": {},
+  "media": {
+    "nvme": {
+      "mode": "raw",
+      "script": "flash-nvme.sh",
+      "description": "Raw NVMe Ubuntu 24.04 image flasher for Milk-V Titan (UR-DP1000 UEFI/GPT, 512e guard + GPT fixup)",
+      "image": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img",
+      "extracted_md5": "aeb66c791c5be327860b029fdc41429e",
+      "parts": [
+        {
+          "name": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.001",
+          "url": "https://github.com/milkv-titan/titan-ubuntu/releases/download/2026-0605/ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.001",
+          "sha256": "45b36cdc62db0aa031976d570bba7c4b6de18476e180ca231d3a3061b001f49e"
+        },
+        {
+          "name": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.002",
+          "url": "https://github.com/milkv-titan/titan-ubuntu/releases/download/2026-0605/ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.002",
+          "sha256": "62a8bf9b501172c652cc0163d0baa2a5bc65935a1766b7dd07b302a22b71f281"
+        },
+        {
+          "name": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.003",
+          "url": "https://github.com/milkv-titan/titan-ubuntu/releases/download/2026-0605/ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.003",
+          "sha256": "8e397094ac05df795e5c04ee0fbf1401ea98186f87077c9b23dd0ec7337b603a"
+        }
+      ],
+      "root_part": "auto",
+      "require_512b_sector": true,
+      "gpt_fixup": true,
+      "min_size_gib": 28,
+      "max_safe_gib": 2048,
+      "min_image_mib": 100,
+      "post_flash_notes": [
+        "======================================================================",
+        " Milk-V Titan (UR-DP1000) NVMe Bring-Up & Day-0 Bootstrap:",
+        "   1. Install the flashed M.2 2280 NVMe SSD into the Titan M.2 M-Key slot.",
+        "   2. Note: Milk-V Titan has NO onboard HDMI/display output.",
+        "      Connect via USB-C debug serial (115200 8N1), BMC UART, or SSH",
+        "      over Ethernet (or attach a discrete PCIe Gen4 x16 GPU for desktop).",
+        "   3. First SSH login:",
+        "      - If flashed with '--ssh-key auto': ssh ubuntu@<titan-ip> (key-only, no passwd loop).",
+        "      - Factory password (ubuntu / ubuntu): use 'ssh -o ControlMaster=no ubuntu@<titan-ip>'",
+        "        to avoid OpenSSH ControlPersist latching force_pwchange after password update.",
+        "   4. Run RVDK Day-0 headless bootstrap (strips desktop/snap bloat,",
+        "      normalizes mirrors, locks CP100 performance governor & unlocks PMU):",
+        "      curl -fsSL https://rvdk.drewv-labs.dev/bootstrap.sh | sudo bash -s -- --user rvadmin --hostname rv-titan --nopasswd",
+        "======================================================================"
+      ]
+    },
+    "usb": {
+      "mode": "raw",
+      "script": "flash-usb.sh",
+      "description": "Bootable USB-A Ubuntu 24.04 UEFI/GPT flasher for Milk-V Titan (UR-DP1000, 512e guard + GPT fixup)",
+      "image": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img",
+      "extracted_md5": "aeb66c791c5be327860b029fdc41429e",
+      "parts": [
+        {
+          "name": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.001",
+          "url": "https://github.com/milkv-titan/titan-ubuntu/releases/download/2026-0605/ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.001",
+          "sha256": "45b36cdc62db0aa031976d570bba7c4b6de18476e180ca231d3a3061b001f49e"
+        },
+        {
+          "name": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.002",
+          "url": "https://github.com/milkv-titan/titan-ubuntu/releases/download/2026-0605/ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.002",
+          "sha256": "62a8bf9b501172c652cc0163d0baa2a5bc65935a1766b7dd07b302a22b71f281"
+        },
+        {
+          "name": "ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.003",
+          "url": "https://github.com/milkv-titan/titan-ubuntu/releases/download/2026-0605/ubuntu-24.04-desktop-riscv64-rvck-titan-20260605.img.7z.003",
+          "sha256": "8e397094ac05df795e5c04ee0fbf1401ea98186f87077c9b23dd0ec7337b603a"
+        }
+      ],
+      "root_part": "auto",
+      "require_512b_sector": true,
+      "gpt_fixup": true,
+      "min_size_gib": 16,
+      "max_safe_gib": 256,
+      "min_image_mib": 100,
+      "post_flash_notes": [
+        "======================================================================",
+        " Milk-V Titan (UR-DP1000) Bootable USB-A Bring-Up:",
+        "   1. Plug the flashed USB-A drive into a REAR USB 3.0 Type-A port",
+        "      (rear USB-C ports are dedicated to UART debug / BMC flashing).",
+        "   2. Power on the Titan. If the internal M.2 NVMe has no bootable ESP,",
+        "      EDK2 UEFI falls through to USB automatically; otherwise select the",
+        "      USB drive in UEFI Boot Manager (or UEFI Shell: map -r -> FS0:\\EFI\\BOOT\\BOOTRISCV64.EFI).",
+        "   3. First SSH login (Titan has NO onboard HDMI without a PCIe GPU):",
+        "      - If flashed with '--ssh-key auto': ssh ubuntu@<titan-ip> (key-only, no passwd loop).",
+        "      - Factory password (ubuntu / ubuntu): use 'ssh -o ControlMaster=no ubuntu@<titan-ip>'",
+        "        to avoid OpenSSH ControlPersist latching force_pwchange after password update.",
+        "   4. To flash the seated M.2 NVMe from the booted USB-A OS, run:",
+        "      sudo rvdk flash titan nvme /dev/nvme0n1 --allow-non-removable --ssh-key /path/to/id_ed25519.pub",
+        "      then shut down, pull the USB-A drive, and power on from NVMe.",
+        "======================================================================"
+      ]
+    }
+  },
   "quirks": []
 }

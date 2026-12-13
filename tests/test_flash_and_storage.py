@@ -3449,3 +3449,847 @@ class TestFlashPurgeCachedImages:
             )
             assert bad_env_run.returncode != 0, f"Unsafe RVDK_CACHE_DIR={bad_cache!r} was not rejected"
             assert "Unsafe RVDK_CACHE_DIR" in bad_env_run.stderr
+
+
+def _build_synthetic_gpt_image(path: Path, total_sectors: int = 4096) -> bytes:
+    """Create a valid minimal 512B-sector UEFI/GPT disk image for unit tests."""
+    import struct
+    import zlib
+
+    sector = 512
+    num_entries = 128
+    entry_size = 128
+    part_bytes = num_entries * entry_size
+    part_sectors = (part_bytes + sector - 1) // sector
+    first_usable = 2 + part_sectors
+    backup_lba = total_sectors - 1
+    backup_part_lba = backup_lba - part_sectors
+    last_usable = backup_part_lba - 1
+
+    buf = bytearray(total_sectors * sector)
+    # Protective MBR signature at 510..512
+    buf[510] = 0x55
+    buf[511] = 0xAA
+
+    # One dummy ESP partition entry (LBA 2048..3071)
+    part_array = bytearray(part_sectors * sector)
+    esp_type_guid = bytes.fromhex("28732ac11ff8d211ba4b00a0c93ec93b")
+    unique_guid = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    struct.pack_into("<16s16sQQQ", part_array, 0, esp_type_guid, unique_guid, 2048, 3071, 0)
+    part_crc = zlib.crc32(part_array[:part_bytes]) & 0xFFFFFFFF
+
+    disk_guid = bytes.fromhex("11223344556677889900aabbccddeeff")
+    hdr_size = 92
+
+    def make_header(my_lba: int, alt_lba: int, entry_lba: int) -> bytes:
+        hdr = bytearray(sector)
+        struct.pack_into(
+            "<8sIIIIQQQQ16sQIII",
+            hdr,
+            0,
+            b"EFI PART",
+            0x00010000,
+            hdr_size,
+            0,
+            0,
+            my_lba,
+            alt_lba,
+            first_usable,
+            last_usable,
+            disk_guid,
+            entry_lba,
+            num_entries,
+            entry_size,
+            part_crc,
+        )
+        crc = zlib.crc32(hdr[:hdr_size]) & 0xFFFFFFFF
+        struct.pack_into("<I", hdr, 16, crc)
+        return bytes(hdr)
+
+    pri_hdr = make_header(1, backup_lba, 2)
+    bak_hdr = make_header(backup_lba, 1, backup_part_lba)
+
+    buf[sector : 2 * sector] = pri_hdr
+    buf[2 * sector : (2 + part_sectors) * sector] = part_array
+    buf[backup_part_lba * sector : backup_lba * sector] = part_array
+    buf[backup_lba * sector : (backup_lba + 1) * sector] = bak_hdr
+
+    raw = bytes(buf)
+    path.write_bytes(raw)
+    return raw
+
+
+class TestMilkVTitanNvmeFlasher:
+    @pytest.mark.parametrize(
+        "alias",
+        [
+            "titan",
+            "dp1000",
+            "milkv-titan",
+            "milkv/titan",
+            "milk-v/titan",
+            "ultrarisc-titan",
+            "ultrarisc/titan",
+        ],
+    )
+    def test_resolve_manifest_all_7_titan_aliases(self, alias: str) -> None:
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/flash.sh"
+_rvdk_flash_resolve_manifest "{alias}"
+"""
+        proc = _run_bash(script)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == str(REPO_ROOT / "src" / "boards" / "milkv" / "titan" / "media.json")
+
+    def test_macos_nvme_enclosure_interlocks_4kn_ceiling_and_root_guard(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+
+        def write_diskutil(target_info: str, root_info: str = "") -> None:
+            _write_exe(
+                bin_dir / "diskutil",
+                f"""#!/usr/bin/env bash
+case "${{1:-}}" in
+    info)
+        if [[ "${{2:-}}" == "/" ]]; then
+            cat <<'EOF'
+{root_info}
+EOF
+        else
+            cat <<'EOF'
+{target_info}
+EOF
+        fi
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+""",
+            )
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        root_disk0 = """   Device Identifier:         disk3s1s1
+   Part of Whole:             disk3
+   Mount Point:               /
+   APFS Physical Store:       disk0s2"""
+
+        # 1. External USB-NVMe enclosure (Fixed, 512B LBA, 1 TB) passes titan nvme --dry-run (via thin wrapper too)
+        enclosure_1tb = """   Device Identifier:         disk4
+   Device Node:               /dev/disk4
+   Device / Media Name:       Samsung SSD 990 PRO 1TB
+   Protocol:                  USB
+   Device Location:           External
+   Removable Media:           Fixed
+   Virtual:                   No
+   Content (IOContent):       GUID_partition_scheme
+   Device Block Size:         512 Bytes
+   Disk Size:                 1.0 TB (1000204886016 Bytes)"""
+        write_diskutil(enclosure_1tb, root_disk0)
+
+        ok_dry = _run_bash(
+            f'bash "{REPO_ROOT}/src/boards/milkv/titan/flash-nvme.sh" 4 --dry-run',
+            env=env,
+        )
+        assert ok_dry.returncode == 0, ok_dry.stderr
+        assert "[DRY-RUN] Safety interlocks passed for milkv/titan (nvme)" in ok_dry.stdout
+        assert "sector=512B" in ok_dry.stdout
+        assert "multipart=3x7z" in ok_dry.stdout
+        assert "gpt_fixup=true" in ok_dry.stdout
+
+        # vf2 sd must STILL reject Fixed media
+        vf2_reject = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main vf2 sd 4 --dry-run',
+            env=env,
+        )
+        assert vf2_reject.returncode != 0
+        assert "requires External, non-Virtual, Removable media" in vf2_reject.stderr
+
+        # 2. 4Kn (4096B logical sector) NVMe fails closed with nvme format guidance
+        enclosure_4kn = enclosure_1tb.replace("Device Block Size:         512 Bytes", "Device Block Size:         4096 Bytes")
+        write_diskutil(enclosure_4kn, root_disk0)
+        fail_4kn = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 --dry-run',
+            env=env,
+        )
+        assert fail_4kn.returncode != 0
+        assert "4096-byte logical sectors (4Kn)" in fail_4kn.stderr
+        assert "nvme format" in fail_4kn.stderr
+
+        # 3. 4 TB NVMe exceeds max_safe_gib (2048 GiB) unless --force is passed
+        enclosure_4tb = enclosure_1tb.replace(
+            "Disk Size:                 1.0 TB (1000204886016 Bytes)",
+            "Disk Size:                 4.0 TB (4000787030016 Bytes)",
+        )
+        write_diskutil(enclosure_4tb, root_disk0)
+        fail_4tb = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 --dry-run',
+            env=env,
+        )
+        assert fail_4tb.returncode != 0
+        assert "exceeds 2048 GiB" in fail_4tb.stderr
+
+        ok_4tb_force = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 --dry-run --force',
+            env=env,
+        )
+        assert ok_4tb_force.returncode == 0, ok_4tb_force.stderr
+
+        # 4. Active macOS root physical store on external disk4 is blocked
+        root_on_disk4 = """   Device Identifier:         disk5s1s1
+   Part of Whole:             disk5
+   Mount Point:               /
+   APFS Physical Store:       disk4s2"""
+        write_diskutil(enclosure_1tb, root_on_disk4)
+        fail_root = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 --dry-run',
+            env=env,
+        )
+        assert fail_root.returncode != 0
+        assert "backs the active macOS root volume" in fail_root.stderr
+
+        # 5. APFS / Synthesized container rejected even if External
+        apfs_ext = enclosure_1tb.replace(
+            "Content (IOContent):       GUID_partition_scheme",
+            "Content (IOContent):       Apple_APFS",
+        )
+        write_diskutil(apfs_ext, root_disk0)
+        fail_apfs = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 --dry-run',
+            env=env,
+        )
+        assert fail_apfs.returncode != 0
+        assert "APFS/synthesized" in fail_apfs.stderr
+
+    def test_linux_direct_pcie_nvme_and_4kn_interlock(self, tmp_path: Path) -> None:
+        dev_dir = tmp_path / "dev"
+        dev_dir.mkdir()
+        nvme_dev = dev_dir / "nvme1n1"
+        nvme_dev.write_text("", encoding="utf-8")
+
+        rvdk_ci = _load_rvdk_ci()
+        flash_rendered = rvdk_ci.render_standalone_script(
+            (REPO_ROOT / "src" / "lib" / "flash.sh").read_text(encoding="utf-8"),
+            REPO_ROOT,
+        )
+        patched_flash = tmp_path / "flash_standalone.sh"
+        patched_flash.write_text(
+            flash_rendered.replace('[[ ! -b "$block_dev" ]]', '[[ ! -e "$block_dev" ]]', 1),
+            encoding="utf-8",
+        )
+
+        bin_dir = tmp_path / "bin"
+        _make_linux_uname_shim(bin_dir)
+        log_sec_file = tmp_path / "log_sec"
+        log_sec_file.write_text("512", encoding="utf-8")
+
+        _write_exe(bin_dir / "findmnt", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(
+            bin_dir / "lsblk",
+            f"""#!/usr/bin/env bash
+case "$*" in
+    *"-dn -o TYPE"*) printf 'disk\n' ;;
+    *"-dn -o RM"*) printf '0\n' ;;
+    *"-dn -o HOTPLUG"*) printf '0\n' ;;
+    *"-dn -o TRAN"*) printf 'nvme\n' ;;
+    *"-b -dn -o SIZE"*) printf '512110190592\n' ;;
+    *"-dn -o LOG-SEC"*) cat "{log_sec_file}"; printf '\n' ;;
+    *"-dn -o VENDOR,MODEL,SIZE"*) printf 'Samsung 980 PRO 512G\n' ;;
+esac
+exit 0
+""",
+        )
+
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "RVDK_BOARDS_DIR": str(REPO_ROOT / "src" / "boards"),
+        }
+
+        # Direct PCIe NVMe without --allow-non-removable fails with clear PCIe NVMe hint
+        fail_direct = _run_bash(
+            f'set -Eeuo pipefail; source "{patched_flash}"; rvdk_flash_main titan nvme "{nvme_dev}" --dry-run',
+            env=env,
+        )
+        assert fail_direct.returncode != 0
+        assert "direct PCIe NVMe disk" in fail_direct.stderr
+        assert "--allow-non-removable" in fail_direct.stderr
+
+        # With --allow-non-removable and 512B LBA, passes --dry-run
+        ok_direct = _run_bash(
+            f'set -Eeuo pipefail; source "{patched_flash}"; rvdk_flash_main titan nvme "{nvme_dev}" --allow-non-removable --dry-run',
+            env=env,
+        )
+        assert ok_direct.returncode == 0, ok_direct.stderr
+        assert "[DRY-RUN] Safety interlocks passed for milkv/titan (nvme)" in ok_direct.stdout
+        assert "sector=512B" in ok_direct.stdout
+
+        # 4Kn (LOG-SEC=4096) rejected even with --allow-non-removable
+        log_sec_file.write_text("4096", encoding="utf-8")
+        fail_4kn = _run_bash(
+            f'set -Eeuo pipefail; source "{patched_flash}"; rvdk_flash_main titan nvme "{nvme_dev}" --allow-non-removable --dry-run',
+            env=env,
+        )
+        assert fail_4kn.returncode != 0
+        assert "4096-byte logical sectors (4Kn)" in fail_4kn.stderr
+
+    def test_multipart_7z_download_md5_stage_reuse_and_purge(self, tmp_path: Path) -> None:
+        img_name = "ubuntu-24.04-titan-test.img"
+        img_src = tmp_path / img_name
+        img_bytes = _build_synthetic_gpt_image(img_src, total_sectors=4096)  # 2 MiB
+        img_md5 = hashlib.md5(img_bytes).hexdigest()
+
+        part1_bytes = b"7z-part-one-payload"
+        part2_bytes = b"7z-part-two-payload"
+        part1_sha = hashlib.sha256(part1_bytes).hexdigest()
+        part2_sha = hashlib.sha256(part2_bytes).hexdigest()
+
+        src_store = tmp_path / "remote_store"
+        src_store.mkdir()
+        (src_store / f"{img_name}.7z.001").write_bytes(part1_bytes)
+        (src_store / f"{img_name}.7z.002").write_bytes(part2_bytes)
+
+        boards_dir = tmp_path / "boards"
+        titan_dir = boards_dir / "milkv" / "titan"
+        titan_dir.mkdir(parents=True)
+        (titan_dir / "flash-nvme.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        manifest = {
+            "schema_version": 1,
+            "board": "milkv/titan",
+            "tag": "titan",
+            "name": "Milk-V Titan (DP1000)",
+            "soc": "ultrarisc/dp1000",
+            "default_os": "ubuntu-24.04",
+            "media": {
+                "nvme": {
+                    "mode": "raw",
+                    "script": "flash-nvme.sh",
+                    "image": img_name,
+                    "extracted_md5": img_md5,
+                    "parts": [
+                        {
+                            "name": f"{img_name}.7z.001",
+                            "url": f"https://example.invalid/{img_name}.7z.001",
+                            "sha256": part1_sha,
+                        },
+                        {
+                            "name": f"{img_name}.7z.002",
+                            "url": f"https://example.invalid/{img_name}.7z.002",
+                            "sha256": part2_sha,
+                        },
+                    ],
+                    "root_part": "auto",
+                    "require_512b_sector": True,
+                    "gpt_fixup": False,
+                    "min_size_gib": 32,
+                    "max_safe_gib": 2048,
+                    "min_image_mib": 1,
+                }
+            },
+            "quirks": [],
+        }
+        (titan_dir / "media.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+        _make_diskutil_shim(
+            bin_dir,
+            """   Device Identifier:         disk4
+   Device Node:               /dev/disk4
+   Device / Media Name:       NVMe Enclosure
+   Protocol:                  USB
+   Device Location:           External
+   Removable Media:           Fixed
+   Virtual:                   No
+   Content (IOContent):       GUID_partition_scheme
+   Device Block Size:         512 Bytes
+   Disk Size:                 256.0 GB (256060514304 Bytes)""",
+        )
+
+        sevenz_log = tmp_path / "7zz.log"
+        dd_log = tmp_path / "dd.log"
+        corrupt_7z_flag = tmp_path / "corrupt_7z"
+        _write_exe(
+            bin_dir / "curl",
+            f"""#!/usr/bin/env bash
+out=""
+url=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        https://*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+name="$(basename "$url")"
+cp "{src_store}/${{name}}" "$out"
+""",
+        )
+        _write_exe(
+            bin_dir / "7zz",
+            f"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "{sevenz_log}"
+out_dir=""
+for arg in "$@"; do
+    case "$arg" in
+        -o*) out_dir="${{arg#-o}}" ;;
+    esac
+done
+if [[ -f "{corrupt_7z_flag}" ]]; then
+    printf 'corrupted-image-data' > "${{out_dir}}/{img_name}"
+else
+    cp "{img_src}" "${{out_dir}}/{img_name}"
+fi
+exit 0
+""",
+        )
+        _write_exe(
+            bin_dir / "dd",
+            f"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "{dd_log}"
+exit 0
+""",
+        )
+        _write_exe(bin_dir / "sync", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "brew", "#!/usr/bin/env bash\nexit 1\n")
+        _write_exe(
+            bin_dir / "sudo",
+            """#!/usr/bin/env bash
+if [[ "${1:-}" == "-v" ]]; then exit 0; fi
+exec "$@"
+""",
+        )
+
+        cache_dir = tmp_path / "cache"
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "RVDK_BOARDS_DIR": str(boards_dir),
+            "RVDK_CACHE_DIR": str(cache_dir),
+            "RVDK_NO_PROGBAR": "1",
+        }
+
+        # 1. Corrupt extraction fails closed on extracted_md5 and leaves no staged image
+        corrupt_7z_flag.write_text("1", encoding="utf-8")
+        fail_md5 = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 -y',
+            env=env,
+        )
+        assert fail_md5.returncode != 0
+        assert "MD5 MISMATCH" in fail_md5.stderr
+        assert not (cache_dir / "titan-nvme-stage" / img_name).exists()
+        assert not dd_log.exists()
+
+        # 2. Clean extraction verifies per-part SHA-256 + extracted_md5 + writes via dd
+        corrupt_7z_flag.unlink()
+        sevenz_log.unlink()
+        ok_first = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 -y',
+            env=env,
+        )
+        assert ok_first.returncode == 0, ok_first.stderr
+        assert f"Verified MD5       : {img_md5}" in ok_first.stdout
+        assert len(sevenz_log.read_text(encoding="utf-8").splitlines()) == 1
+        assert f"if={cache_dir}/titan-nvme-stage/{img_name} of=/dev/rdisk4" in dd_log.read_text(encoding="utf-8")
+
+        # 3. Second run reuses verified staged image without re-invoking 7zz
+        ok_second = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan nvme 4 -y',
+            env=env,
+        )
+        assert ok_second.returncode == 0, ok_second.stderr
+        assert "Reusing verified extracted image" in ok_second.stdout
+        assert len(sevenz_log.read_text(encoding="utf-8").splitlines()) == 1
+
+        # 4. Purge --target titan removes all split volumes, stage dir, and sidecars while keeping unrelated files
+        unrelated = cache_dir / "unrelated-board.img.zst"
+        unrelated.write_bytes(b"keep-me")
+        purge_run = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_purge_cached_images --target titan',
+            env=env,
+        )
+        assert purge_run.returncode == 0, purge_run.stderr
+        assert not (cache_dir / f"{img_name}.7z.001").exists()
+        assert not (cache_dir / f"{img_name}.7z.002").exists()
+        assert not (cache_dir / "titan-nvme-stage").exists()
+        assert not (cache_dir / "titan-nvme-stage.rvdk-stage.sha256").exists()
+        assert unrelated.is_file()
+
+    def test_gpt_preflight_validation_and_backup_relocation_idempotency(self, tmp_path: Path) -> None:
+        import struct
+        import zlib
+
+        # 1. Verify GPT preflight check passes on valid GPT, rejects non-GPT & corrupt CRC
+        valid_img = tmp_path / "valid_gpt.img"
+        img_bytes = _build_synthetic_gpt_image(valid_img, total_sectors=4096)
+
+        bad_non_gpt = tmp_path / "non_gpt.img"
+        bad_non_gpt.write_bytes(b"\x00" * (4096 * 512))
+
+        bad_crc = tmp_path / "bad_crc.img"
+        corrupted = bytearray(img_bytes)
+        corrupted[512 + 16] ^= 0xFF
+        bad_crc.write_bytes(bytes(corrupted))
+
+        ok_chk = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; _rvdk_flash_verify_gpt_image "{valid_img}"'
+        )
+        assert ok_chk.returncode == 0, ok_chk.stderr
+        assert "Verified GPT image" in ok_chk.stdout
+
+        fail_non = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; _rvdk_flash_verify_gpt_image "{bad_non_gpt}"'
+        )
+        assert fail_non.returncode != 0
+        assert "valid UEFI/GPT header" in fail_non.stderr
+
+        fail_crc = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; _rvdk_flash_verify_gpt_image "{bad_crc}"'
+        )
+        assert fail_crc.returncode != 0
+        assert "valid UEFI/GPT header" in fail_crc.stderr
+
+        # 2. Simulate streaming a 2 MiB (4096-sector) GPT image onto an 8 MiB (16384-sector) NVMe target
+        target_sectors = 16384
+        target_bytes = target_sectors * 512
+        fake_disk = tmp_path / "fake_nvme.bin"
+        fake_disk.write_bytes(img_bytes + (b"\x00" * (target_bytes - len(img_bytes))))
+
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+        _make_diskutil_shim(bin_dir, "")
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        # First fixup relocates backup GPT + partition array to true tail (LBA 16383)
+        fix1 = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; _rvdk_flash_fixup_gpt_backup "Darwin" "{fake_disk}" "{fake_disk}" "{target_bytes}"',
+            env=env,
+        )
+        assert fix1.returncode == 0, fix1.stderr
+        assert f"Relocated backup GPT: {fake_disk} (backup LBA {target_sectors - 1}," in fix1.stdout
+
+        # Validate both Primary & Relocated Backup GPT headers + CRC32s directly from disk bytes
+        disk_data = fake_disk.read_bytes()
+        pri = disk_data[512:1024]
+        bak = disk_data[(target_sectors - 1) * 512 : target_sectors * 512]
+        assert pri[0:8] == b"EFI PART"
+        assert bak[0:8] == b"EFI PART"
+
+        pri_fields = struct.unpack_from("<8sIIIIQQQQ16sQIII", pri, 0)
+        bak_fields = struct.unpack_from("<8sIIIIQQQQ16sQIII", bak, 0)
+        hdr_size = pri_fields[2]
+        expected_bak_lba = target_sectors - 1
+        expected_bak_part_lba = expected_bak_lba - 32
+        expected_last_usable = expected_bak_part_lba - 1
+
+        assert pri_fields[5] == 1  # Primary MyLBA
+        assert pri_fields[6] == expected_bak_lba  # Primary AlternateLBA
+        assert pri_fields[8] == expected_last_usable  # Primary LastUsableLBA
+        assert (zlib.crc32(pri[:16] + b"\x00\x00\x00\x00" + pri[20:hdr_size]) & 0xFFFFFFFF) == pri_fields[3]
+
+        assert bak_fields[5] == expected_bak_lba  # Backup MyLBA
+        assert bak_fields[6] == 1  # Backup AlternateLBA
+        assert bak_fields[8] == expected_last_usable  # Backup LastUsableLBA
+        assert bak_fields[10] == expected_bak_part_lba  # Backup PartitionEntryLBA
+        assert (zlib.crc32(bak[:16] + b"\x00\x00\x00\x00" + bak[20:hdr_size]) & 0xFFFFFFFF) == bak_fields[3]
+
+        # Relocated backup partition array matches primary partition array byte-for-byte
+        pri_parts = disk_data[2 * 512 : 34 * 512]
+        bak_parts = disk_data[expected_bak_part_lba * 512 : expected_bak_lba * 512]
+        assert bak_parts == pri_parts
+        assert (zlib.crc32(bak_parts) & 0xFFFFFFFF) == bak_fields[13]
+
+        # Second invocation is strictly idempotent ([SKIP])
+        fix2 = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; _rvdk_flash_fixup_gpt_backup "Darwin" "{fake_disk}" "{fake_disk}" "{target_bytes}"',
+            env=env,
+        )
+        assert fix2.returncode == 0, fix2.stderr
+        assert "[SKIP]" in fix2.stdout
+        assert "already aligned to tail" in fix2.stdout
+
+    def test_titan_usb_medium_strict_removable_and_image_exceeds_disk_guard(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+
+        usb_removable = """   Device Identifier:         disk4
+   Device Node:               /dev/disk4
+   Device / Media Name:       SanDisk Ultra USB 3.0
+   Protocol:                  USB
+   Device Location:           External
+   Removable Media:           Removable
+   Virtual:                   No
+   Content (IOContent):       GUID_partition_scheme
+   Device Block Size:         512 Bytes
+   Disk Size:                 31.0 GB (31000000000 Bytes)"""
+        _make_diskutil_shim(bin_dir, usb_removable)
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        # 1. Bootable USB-A thin wrapper passes --dry-run on a nominal 32 GB (31.0 GB / ~28.8 GiB) USB stick
+        ok_usb = _run_bash(
+            f'bash "{REPO_ROOT}/src/boards/milkv/titan/flash-usb.sh" 4 --dry-run',
+            env=env,
+        )
+        assert ok_usb.returncode == 0, ok_usb.stderr
+        assert "[DRY-RUN] Safety interlocks passed for milkv/titan (usb)" in ok_usb.stdout
+        assert "multipart=3x7z" in ok_usb.stdout
+
+        # 2. titan usb keeps strict Removable requirement (rejects Fixed unless --allow-non-removable)
+        _make_diskutil_shim(bin_dir, usb_removable.replace("Removable Media:           Removable", "Removable Media:           Fixed"))
+        fail_fixed = _run_bash(
+            f'bash "{REPO_ROOT}/src/boards/milkv/titan/flash-usb.sh" 4 --dry-run',
+            env=env,
+        )
+        assert fail_fixed.returncode != 0
+        assert "requires External, non-Virtual, Removable media" in fail_fixed.stderr
+
+        # 3. Uncompressed raw .img larger than target disk capacity fails closed before dd
+        tiny_usb = usb_removable.replace(
+            "Disk Size:                 31.0 GB (31000000000 Bytes)",
+            "Disk Size:                 17.2 GB (17200000000 Bytes)",
+        )
+        _make_diskutil_shim(bin_dir, tiny_usb)
+        oversized_img = tmp_path / "oversized.img"
+        with oversized_img.open("wb") as fh:
+            fh.seek(18_000_000_000 - 1)
+            fh.write(b"\x00")
+
+        boards_dir = tmp_path / "boards"
+        titan_dir = boards_dir / "milkv" / "titan"
+        titan_dir.mkdir(parents=True)
+        (titan_dir / "flash-usb.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        manifest = {
+            "schema_version": 1,
+            "board": "milkv/titan",
+            "tag": "titan",
+            "name": "Milk-V Titan (DP1000)",
+            "soc": "ultrarisc/dp1000",
+            "default_os": "ubuntu-24.04",
+            "media": {
+                "usb": {
+                    "mode": "raw",
+                    "script": "flash-usb.sh",
+                    "image": "dummy.img",
+                    "sha256": "a" * 64,
+                    "min_size_gib": 16,
+                    "max_safe_gib": 256,
+                    "min_image_mib": 1,
+                    "gpt_fixup": False,
+                }
+            },
+            "quirks": [],
+        }
+        (titan_dir / "media.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        fail_oversize = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; rvdk_flash_main titan usb 4 --image "{oversized_img}" -y',
+            env={**env, "RVDK_BOARDS_DIR": str(boards_dir)},
+        )
+        assert fail_oversize.returncode != 0
+        assert "exceeds target /dev/disk4 capacity" in fail_oversize.stderr
+
+    def test_ssh_key_resolution_validation_dry_run_and_debugfs_preflight(self, tmp_path: Path) -> None:
+        fake_home = tmp_path / "home"
+        ssh_dir = fake_home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        pub_key = ssh_dir / "id_ed25519.pub"
+        pub_key.write_text(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyPayloadForRvdkFlasher1234567890 tester@host\n",
+            encoding="utf-8",
+        )
+        priv_key = ssh_dir / "id_ed25519"
+        priv_key.write_text(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA=\n-----END OPENSSH PRIVATE KEY-----\n",
+            encoding="utf-8",
+        )
+        bad_key = tmp_path / "garbage.pub"
+        bad_key.write_text("not-an-ssh-key\n", encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+        _make_diskutil_shim(
+            bin_dir,
+            """   Device Identifier:         disk4
+   Device Node:               /dev/disk4
+   Device / Media Name:       SanDisk Ultra USB 3.0
+   Protocol:                  USB
+   Device Location:           External
+   Removable Media:           Removable
+   Virtual:                   No
+   Content (IOContent):       GUID_partition_scheme
+   Device Block Size:         512 Bytes
+   Disk Size:                 31.0 GB (31000000000 Bytes)""",
+        )
+        _write_exe(bin_dir / "debugfs", "#!/usr/bin/env bash\nexit 0\n")
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(fake_home)}
+
+        # 1a. _rvdk_resolve_ssh_pubkey "auto" picks id_ed25519.pub inside the target home
+        auto_res = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; _rvdk_resolve_ssh_pubkey "auto" "{fake_home}"',
+            env=env,
+        )
+        assert auto_res.returncode == 0, auto_res.stderr
+        assert auto_res.stdout.strip() == str(pub_key)
+
+        # 1b. Explicit --ssh-key succeeds in --dry-run via thin wrapper
+        ok_auto = _run_bash(
+            f'bash "{REPO_ROOT}/src/boards/milkv/titan/flash-usb.sh" 4 --ssh-key "{pub_key}" --dry-run',
+            env=env,
+        )
+        assert ok_auto.returncode == 0, ok_auto.stderr
+        assert f"ssh_key={pub_key}" in ok_auto.stdout
+
+        # 2. Private key file is rejected fail-closed
+        fail_priv = _run_bash(
+            f'bash "{REPO_ROOT}/src/boards/milkv/titan/flash-usb.sh" 4 --ssh-key "{priv_key}" --dry-run',
+            env=env,
+        )
+        assert fail_priv.returncode != 0
+        assert "PRIVATE key" in fail_priv.stderr or "Invalid SSH public key" in fail_priv.stderr
+
+        # 3. Garbage key file is rejected
+        fail_bad = _run_bash(
+            f'bash "{REPO_ROOT}/src/boards/milkv/titan/flash-usb.sh" 4 --ssh-key "{bad_key}" --dry-run',
+            env=env,
+        )
+        assert fail_bad.returncode != 0
+        assert "Invalid SSH public key" in fail_bad.stderr
+
+        # 4. Invalid --ssh-user is rejected
+        fail_user = _run_bash(
+            f'bash "{REPO_ROOT}/src/boards/milkv/titan/flash-usb.sh" 4 --ssh-key auto --ssh-user "bad/user" --dry-run',
+            env=env,
+        )
+        assert fail_user.returncode != 0
+        assert "Invalid --ssh-user" in fail_user.stderr
+
+    def test_seed_ext4_ssh_access_real_ext4_image_clears_shadow_expiry_and_is_idempotent(
+        self, tmp_path: Path
+    ) -> None:
+        e2fs_dirs = [
+            Path("/opt/homebrew/opt/e2fsprogs/sbin"),
+            Path("/usr/local/opt/e2fsprogs/sbin"),
+            Path("/sbin"),
+            Path("/usr/sbin"),
+        ]
+        mke2fs_bin = None
+        debugfs_bin = None
+        e2fsck_bin = None
+        for d in e2fs_dirs:
+            if (d / "mke2fs").is_file() and (d / "debugfs").is_file() and (d / "e2fsck").is_file():
+                mke2fs_bin = str(d / "mke2fs")
+                debugfs_bin = str(d / "debugfs")
+                e2fsck_bin = str(d / "e2fsck")
+                break
+        if not (mke2fs_bin and debugfs_bin and e2fsck_bin):
+            pytest.skip("e2fsprogs (mke2fs/debugfs/e2fsck) not installed on host")
+
+        ext4_img = tmp_path / "rootfs.ext4"
+        ext4_img.write_bytes(b"\x00" * (8 * 1024 * 1024))
+        subprocess.run([mke2fs_bin, "-t", "ext4", "-q", "-F", str(ext4_img)], check=True)
+
+        # Populate realistic Ubuntu 24.04 /etc/passwd, /etc/shadow (ubuntu expired: sp_lstchg=0), /etc/ssh/sshd_config.d
+        passwd_src = tmp_path / "passwd"
+        passwd_src.write_text(
+            "root:x:0:0:root:/root:/bin/bash\n"
+            "ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n",
+            encoding="utf-8",
+        )
+        shadow_src = tmp_path / "shadow"
+        shadow_src.write_text(
+            "root:*:19800:0:99999:7:::\n"
+            "ubuntu:$y$j9T$fakehashvalue$abcdef:0:0:99999:7:::\n",
+            encoding="utf-8",
+        )
+        init_cmds = tmp_path / "init_cmds"
+        init_cmds.write_text(
+            f"mkdir /etc\n"
+            f"mkdir /etc/ssh\n"
+            f"mkdir /etc/ssh/sshd_config.d\n"
+            f"mkdir /home\n"
+            f"mkdir /home/ubuntu\n"
+            f"sif /home/ubuntu uid 1000\n"
+            f"sif /home/ubuntu gid 1000\n"
+            f"sif /home/ubuntu mode 040755\n"
+            f"write {passwd_src} /etc/passwd\n"
+            f"write {shadow_src} /etc/shadow\n"
+            f"sif /etc/shadow uid 0\n"
+            f"sif /etc/shadow gid 42\n"
+            f"sif /etc/shadow mode 0100640\n",
+            encoding="utf-8",
+        )
+        subprocess.run([debugfs_bin, "-w", "-f", str(init_cmds), str(ext4_img)], check=True)
+
+        pub_key_line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyPayloadForRvdkFlasher1234567890 tester@host"
+        pub_key_file = tmp_path / "id_ed25519.pub"
+        pub_key_file.write_text(pub_key_line + "\n", encoding="utf-8")
+
+        # 1. First run seeds ubuntu authorized_keys, clears sp_lstchg=0, writes key-only sshd drop-in
+        run1 = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_seed_ext4_ssh_access "{debugfs_bin}" "{ext4_img}" "{pub_key_file}" ""'
+        )
+        assert run1.returncode == 0, run1.stderr
+        assert "Pre-seeded SSH access: ubuntu@" in run1.stdout
+        assert "authorized_keys" in run1.stdout
+        assert "shadow-expiry-cleared" in run1.stdout
+        assert "sshd-keyonly" in run1.stdout
+
+        def dbg_cat(remote_path: str) -> str:
+            r = subprocess.run([debugfs_bin, "-R", f"cat {remote_path}", str(ext4_img)], capture_output=True, text=True, check=True)
+            return r.stdout
+
+        def dbg_stat(remote_path: str) -> str:
+            r = subprocess.run([debugfs_bin, "-R", f"stat {remote_path}", str(ext4_img)], capture_output=True, text=True, check=True)
+            return r.stdout
+
+        # Verify authorized_keys content, ownership, and 0600/0700 permissions
+        ak_out = dbg_cat("/home/ubuntu/.ssh/authorized_keys")
+        assert ak_out.strip().splitlines() == [pub_key_line]
+        st_dir = dbg_stat("/home/ubuntu/.ssh")
+        assert "Mode:  0700" in st_dir and "User:  1000" in st_dir and "Group:  1000" in st_dir
+        st_ak = dbg_stat("/home/ubuntu/.ssh/authorized_keys")
+        assert "Mode:  0600" in st_ak and "User:  1000" in st_ak and "Group:  1000" in st_ak
+
+        # Verify /etc/shadow expiry cleared for ubuntu, hash & root untouched, 0:42 & 0640 preserved
+        sh_lines = dbg_cat("/etc/shadow").strip().splitlines()
+        assert sh_lines[0] == "root:*:19800:0:99999:7:::"
+        ub_parts = sh_lines[1].split(":")
+        assert ub_parts[0] == "ubuntu"
+        assert ub_parts[1] == "$y$j9T$fakehashvalue$abcdef"
+        assert ub_parts[2].isdigit() and int(ub_parts[2]) >= 20000
+        st_sh = dbg_stat("/etc/shadow")
+        assert "Mode:  0640" in st_sh and "User:     0" in st_sh and "Group:    42" in st_sh
+
+        # Verify key-only sshd drop-in (no PermitRootLogin for non-root user)
+        sshd_out = dbg_cat("/etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf")
+        assert "PubkeyAuthentication yes" in sshd_out
+        assert "PasswordAuthentication no" in sshd_out
+        assert "KbdInteractiveAuthentication no" in sshd_out
+        assert "PermitRootLogin" not in sshd_out
+        assert "Mode:  0644" in dbg_stat("/etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf")
+
+        # 2. Idempotent second run does not duplicate key and does not report shadow-expiry-cleared again
+        run2 = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_seed_ext4_ssh_access "{debugfs_bin}" "{ext4_img}" "{pub_key_file}" ""'
+        )
+        assert run2.returncode == 0, run2.stderr
+        assert "shadow-expiry-cleared" not in run2.stdout
+        assert dbg_cat("/home/ubuntu/.ssh/authorized_keys").strip().splitlines() == [pub_key_line]
+
+        # 3. Explicit --ssh-user root targets /root/.ssh and enables PermitRootLogin prohibit-password
+        run_root = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_seed_ext4_ssh_access "{debugfs_bin}" "{ext4_img}" "{pub_key_file}" "root"'
+        )
+        assert run_root.returncode == 0, run_root.stderr
+        assert dbg_cat("/root/.ssh/authorized_keys").strip().splitlines() == [pub_key_line]
+        assert "PermitRootLogin prohibit-password" in dbg_cat("/etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf")
+
+        # 4. Filesystem integrity check passes cleanly
+        ck = subprocess.run([e2fsck_bin, "-fn", str(ext4_img)], capture_output=True, text=True, check=False)
+        assert ck.returncode == 0, ck.stdout + ck.stderr

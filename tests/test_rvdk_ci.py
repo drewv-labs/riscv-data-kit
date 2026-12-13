@@ -192,6 +192,81 @@ class TestCheckManifests:
         assert len(errs) == 1
         assert "min_image_mib" in errs[0]
 
+    def test_valid_multipart_nvme_manifest_passes(self, tmp_path: Path) -> None:
+        media = {
+            "nvme": {
+                "mode": "raw",
+                "script": "flash-sd.sh",
+                "image": "ubuntu-24.04-titan.img",
+                "extracted_md5": "0123456789abcdef0123456789abcdef",
+                "parts": [
+                    {
+                        "name": "ubuntu-24.04-titan.img.7z.001",
+                        "url": "https://example.com/ubuntu-24.04-titan.img.7z.001",
+                        "sha256": VALID_SHA256,
+                    },
+                    {
+                        "name": "ubuntu-24.04-titan.img.7z.002",
+                        "url": "https://example.com/ubuntu-24.04-titan.img.7z.002",
+                        "sha256": ALT_SHA256,
+                    },
+                ],
+                "require_512b_sector": True,
+                "gpt_fixup": True,
+                "min_size_gib": 32,
+                "max_safe_gib": 2048,
+                "min_image_mib": 100,
+            }
+        }
+        repo = _make_manifest_repo(tmp_path, media=media)
+        assert rvdk_ci.check_manifests(repo) == []
+
+    def test_multipart_manifest_invalid_cases_rejected(self, tmp_path: Path) -> None:
+        # Empty parts list
+        repo1 = _make_manifest_repo(
+            tmp_path / "empty",
+            media={"nvme": {"mode": "raw", "script": "flash-sd.sh", "image": "a.img", "parts": []}},
+        )
+        assert any("non-empty array" in e for e in rvdk_ci.check_manifests(repo1))
+
+        # Missing target image when parts is declared
+        repo2 = _make_manifest_repo(
+            tmp_path / "noimg",
+            media={
+                "nvme": {
+                    "mode": "raw",
+                    "script": "flash-sd.sh",
+                    "parts": [{"name": "a.7z.001", "url": "https://example.com/a.7z.001", "sha256": VALID_SHA256}],
+                }
+            },
+        )
+        assert any("declares 'parts' without target 'image' filename" in e for e in rvdk_ci.check_manifests(repo2))
+
+        # Path traversal name, http URL, bad sha256, bad extracted_md5, bad max_safe_gib, bad bools
+        repo3 = _make_manifest_repo(
+            tmp_path / "badfields",
+            media={
+                "nvme": {
+                    "mode": "raw",
+                    "script": "flash-sd.sh",
+                    "image": "a.img",
+                    "extracted_md5": "not-md5",
+                    "max_safe_gib": 0,
+                    "require_512b_sector": "yes",
+                    "gpt_fixup": 1,
+                    "parts": [{"name": "../evil.7z.001", "url": "http://example.com/a.7z.001", "sha256": "bad"}],
+                }
+            },
+        )
+        errs = rvdk_ci.check_manifests(repo3)
+        assert any("extracted_md5" in e for e in errs)
+        assert any("max_safe_gib" in e for e in errs)
+        assert any("require_512b_sector" in e for e in errs)
+        assert any("gpt_fixup" in e for e in errs)
+        assert any("parts[0].name" in e for e in errs)
+        assert any("parts[0].url" in e for e in errs)
+        assert any("parts[0].sha256" in e for e in errs)
+
 
 class TestForbiddenBleedPatterns:
     def test_repo_has_no_forbidden_patterns(self) -> None:

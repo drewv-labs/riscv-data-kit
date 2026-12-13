@@ -62,6 +62,49 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     export PATH
 fi
 
+_rvdk_find_7z_bin() {
+    local cand
+    for cand in 7zz 7za 7z; do
+        if command -v "$cand" >/dev/null 2>&1; then
+            command -v "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+_rvdk_require_7z() {
+    local os_type="$1"
+    local label="${2:-7z archive}"
+    if ! _rvdk_find_7z_bin >/dev/null 2>&1; then
+        if [[ "$os_type" == "Darwin" ]]; then
+            log_fatal "Missing 7-Zip ('7zz'/'7za'/'7z') required to extract ${label}. Run: brew install sevenzip"
+        else
+            log_fatal "Missing 7-Zip ('7zz'/'7za'/'7z') required to extract ${label}. Run: sudo apt-get install 7zip (or p7zip-full)"
+        fi
+    fi
+}
+
+_rvdk_md5_file() {
+    local f="$1"
+    if command -v md5sum >/dev/null 2>&1; then
+        md5sum "$f" | awk '{print tolower($1)}'
+    elif command -v md5 >/dev/null 2>&1; then
+        md5 -q "$f" | tr '[:upper:]' '[:lower:]'
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$f" <<'PY'
+import hashlib, sys
+h = hashlib.md5()
+with open(sys.argv[1], "rb") as fh:
+    for chunk in iter(lambda: fh.read(1048576), b""):
+        h.update(chunk)
+print(h.hexdigest())
+PY
+    else
+        log_fatal "No MD5 utility (md5sum/md5/python3) available to verify extracted image digest."
+    fi
+}
+
 _rvdk_require_decompressor() {
     local img_file="$1"
     local os_type="$2"
@@ -71,6 +114,10 @@ _rvdk_require_decompressor() {
         *.xz)  req_bin="xz";    brew_pkg="xz";    apt_pkg="xz-utils" ;;
         *.bz2) req_bin="bzip2"; brew_pkg="bzip2"; apt_pkg="bzip2" ;;
         *.gz)  req_bin="gzip";  brew_pkg="gzip";  apt_pkg="gzip" ;;
+        *.7z|*.7z.[0-9][0-9][0-9])
+            _rvdk_require_7z "$os_type" "$(basename "$img_file")"
+            return 0
+            ;;
         *)     return 0 ;;
     esac
     if ! command -v "$req_bin" >/dev/null 2>&1; then
@@ -105,6 +152,8 @@ _rvdk_dev_priv() {
 _RVDK_FLASH_TMP_MNT="${_RVDK_FLASH_TMP_MNT:-}"
 _RVDK_FLASH_PART_FILE="${_RVDK_FLASH_PART_FILE:-}"
 _RVDK_FLASH_BOOT0_SYS="${_RVDK_FLASH_BOOT0_SYS:-}"
+_RVDK_FLASH_EXTRACT_TMP="${_RVDK_FLASH_EXTRACT_TMP:-}"
+_RVDK_FLASH_STAGED_IMG=""
 
 _rvdk_flash_cleanup() {
     if [[ -n "${_RVDK_FLASH_BOOT0_SYS:-}" && -f "${_RVDK_FLASH_BOOT0_SYS}" ]]; then
@@ -114,6 +163,10 @@ _rvdk_flash_cleanup() {
     if [[ -n "${_RVDK_FLASH_PART_FILE:-}" && -f "${_RVDK_FLASH_PART_FILE}" ]]; then
         rm -f "${_RVDK_FLASH_PART_FILE}" 2>/dev/null || true
         _RVDK_FLASH_PART_FILE=""
+    fi
+    if [[ -n "${_RVDK_FLASH_EXTRACT_TMP:-}" && -d "${_RVDK_FLASH_EXTRACT_TMP}" ]]; then
+        rm -rf "${_RVDK_FLASH_EXTRACT_TMP}" 2>/dev/null || true
+        _RVDK_FLASH_EXTRACT_TMP=""
     fi
     if [[ -n "${_RVDK_FLASH_TMP_MNT:-}" && -d "${_RVDK_FLASH_TMP_MNT}" ]]; then
         local _tf
@@ -458,6 +511,326 @@ _rvdk_flash_verify_sha256() {
     log_ok "Verified SHA-256   : ${actual}"
 }
 
+_rvdk_flash_extract_7z_to_stage() {
+    local first_archive="$1"
+    local stage_dir="$2"
+    local stage_stamp="$3"
+    local target_img_name="$4"
+    local source_fingerprint="$5"
+    local expected_md5="$6"
+    local skip_sha="$7"
+    local owner_user="$8"
+    local os_type="$9"
+
+    _RVDK_FLASH_STAGED_IMG=""
+    mkdir -p "$stage_dir"
+
+    local staged_img=""
+    if [[ -n "$target_img_name" ]]; then
+        staged_img="${stage_dir}/${target_img_name}"
+    elif [[ -f "$stage_stamp" ]]; then
+        local _rec_src="" _rec_sha="" _rec_name=""
+        read -r _rec_src _rec_sha _rec_name _ < "$stage_stamp" || true
+        if [[ -n "$_rec_name" && "$_rec_name" != */* && "$_rec_name" != ".." && -f "${stage_dir}/${_rec_name}" ]]; then
+            staged_img="${stage_dir}/${_rec_name}"
+        fi
+    fi
+
+    local stage_reuse="false"
+    if [[ -n "$staged_img" && -f "$staged_img" && ! -L "$staged_img" ]]; then
+        if [[ -f "$stage_stamp" ]]; then
+            local rec_src_sha="" rec_staged_sha="" cur_staged_sha=""
+            read -r rec_src_sha rec_staged_sha _ < "$stage_stamp" || true
+            if [[ "$rec_src_sha" =~ ^[0-9a-f]{64}$ && "$rec_staged_sha" =~ ^[0-9a-f]{64}$ && "$rec_src_sha" == "$source_fingerprint" ]]; then
+                cur_staged_sha="$(rvdk_sha256_file "$staged_img")"
+                if [[ "$cur_staged_sha" == "$rec_staged_sha" ]]; then
+                    stage_reuse="true"
+                else
+                    log_warn "Staged image ${staged_img} failed SHA-256 verification (expected ${rec_staged_sha}, got ${cur_staged_sha}); re-extracting atomically."
+                fi
+            else
+                log_warn "Staged image ${staged_img} does not match source archive digest; re-extracting atomically."
+            fi
+        else
+            log_warn "Staged image ${staged_img} is missing verification sidecar (${stage_stamp}); re-extracting atomically."
+        fi
+    fi
+
+    if [[ "$stage_reuse" == "true" ]]; then
+        log_ok "Reusing verified extracted image: ${staged_img}"
+        _RVDK_FLASH_STAGED_IMG="$staged_img"
+        return 0
+    fi
+
+    _rvdk_require_7z "$os_type" "$(basename "$first_archive")"
+    local sevenz_bin
+    sevenz_bin="$(_rvdk_find_7z_bin)"
+
+    _rvdk_flash_register_cleanup
+    rm -f "$stage_stamp" 2>/dev/null || true
+    find "$stage_dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+    _RVDK_FLASH_EXTRACT_TMP="$(mktemp -d "${stage_dir}/.extract.XXXXXX")"
+    log_info "Extracting $(basename "$first_archive") via $(basename "$sevenz_bin") into ${stage_dir}..."
+    local extract_rc=0
+    "$sevenz_bin" x -y "-o${_RVDK_FLASH_EXTRACT_TMP}" "$first_archive" >&2 || extract_rc=$?
+    if (( extract_rc != 0 )); then
+        rm -rf "${_RVDK_FLASH_EXTRACT_TMP}" 2>/dev/null || true
+        _RVDK_FLASH_EXTRACT_TMP=""
+        log_fatal "Failed to extract ${first_archive} with $(basename "$sevenz_bin") (exit ${extract_rc})."
+    fi
+
+    local extracted_file=""
+    if [[ -n "$target_img_name" ]]; then
+        if [[ -f "${_RVDK_FLASH_EXTRACT_TMP}/${target_img_name}" && ! -L "${_RVDK_FLASH_EXTRACT_TMP}/${target_img_name}" ]]; then
+            extracted_file="${_RVDK_FLASH_EXTRACT_TMP}/${target_img_name}"
+        else
+            rm -rf "${_RVDK_FLASH_EXTRACT_TMP}" 2>/dev/null || true
+            _RVDK_FLASH_EXTRACT_TMP=""
+            log_fatal "Expected image '${target_img_name}' was not found inside $(basename "$first_archive")."
+        fi
+    else
+        local -a found_imgs=()
+        local cand_img
+        while IFS= read -r cand_img; do
+            [[ -n "$cand_img" ]] && found_imgs+=("$cand_img")
+        done < <(find "${_RVDK_FLASH_EXTRACT_TMP}" -maxdepth 2 -type f \( -name '*.img' -o -name '*.raw' \) | sort)
+        if (( ${#found_imgs[@]} != 1 )); then
+            rm -rf "${_RVDK_FLASH_EXTRACT_TMP}" 2>/dev/null || true
+            _RVDK_FLASH_EXTRACT_TMP=""
+            log_fatal "Expected exactly 1 .img/.raw file inside $(basename "$first_archive"), found ${#found_imgs[@]}."
+        fi
+        extracted_file="${found_imgs[0]}"
+        target_img_name="$(basename "$extracted_file")"
+        staged_img="${stage_dir}/${target_img_name}"
+    fi
+
+    if [[ -n "$expected_md5" && "$skip_sha" != "true" ]]; then
+        local expected_md5_lc actual_md5
+        expected_md5_lc="$(printf '%s' "$expected_md5" | tr '[:upper:]' '[:lower:]')"
+        actual_md5="$(_rvdk_md5_file "$extracted_file")"
+        if [[ "$actual_md5" != "$expected_md5_lc" ]]; then
+            rm -rf "${_RVDK_FLASH_EXTRACT_TMP}" 2>/dev/null || true
+            _RVDK_FLASH_EXTRACT_TMP=""
+            log_fatal "MD5 MISMATCH on extracted ${target_img_name}! Expected ${expected_md5_lc}, got ${actual_md5}. Purged corrupt extraction."
+        fi
+        log_ok "Verified MD5       : ${actual_md5} (${target_img_name})"
+    fi
+
+    mv -f "$extracted_file" "$staged_img"
+    rm -rf "${_RVDK_FLASH_EXTRACT_TMP}" 2>/dev/null || true
+    _RVDK_FLASH_EXTRACT_TMP=""
+
+    local staged_sha256
+    staged_sha256="$(rvdk_sha256_file "$staged_img")"
+    printf '%s %s %s\n' "$source_fingerprint" "$staged_sha256" "$target_img_name" | rvdk_atomic_write "$stage_stamp" 0644
+    chown "$owner_user" "$stage_stamp" 2>/dev/null || true
+    chown -R "$owner_user" "$stage_dir" 2>/dev/null || true
+    log_ok "Extracted & verified: ${staged_img}"
+    _RVDK_FLASH_STAGED_IMG="$staged_img"
+}
+
+_rvdk_flash_verify_gpt_image() {
+    local img_file="$1"
+    case "$img_file" in
+        *.zst|*.xz|*.bz2|*.gz) return 0 ;;
+    esac
+    if ! python3 - "$img_file" <<'PY'
+import struct, sys, zlib
+
+with open(sys.argv[1], "rb") as fh:
+    fh.seek(512)
+    hdr = fh.read(512)
+
+if len(hdr) < 92 or hdr[0:8] != b"EFI PART":
+    sys.stderr.write("Missing 'EFI PART' GPT signature at LBA 1 (byte offset 512).\n")
+    sys.exit(1)
+
+header_size = struct.unpack_from("<I", hdr, 12)[0]
+header_crc32 = struct.unpack_from("<I", hdr, 16)[0]
+if header_size < 92 or header_size > 512:
+    sys.stderr.write(f"Invalid GPT header_size={header_size}.\n")
+    sys.exit(1)
+
+calc_crc = zlib.crc32(hdr[:16] + b"\x00\x00\x00\x00" + hdr[20:header_size]) & 0xFFFFFFFF
+if calc_crc != header_crc32:
+    sys.stderr.write(f"GPT primary header CRC32 mismatch (expected {header_crc32:#010x}, got {calc_crc:#010x}).\n")
+    sys.exit(1)
+PY
+    then
+        log_fatal "Safety Interlock: ${img_file} does not contain a valid UEFI/GPT header at LBA 1. Refusing to erase target disk!"
+    fi
+    log_ok "Verified GPT image : valid 'EFI PART' header & CRC32 at LBA 1"
+}
+
+# Relocate Secondary (Backup) GPT Header + Partition Entry Array to the true tail
+# of a larger NVMe/block device after raw-streaming a smaller GPT image.
+# Uses sgdisk -e on Linux when installed, or a zero-dependency 512B-aligned
+# Python 3 CRC32-verified relocator on macOS (/dev/rdiskX) and minimal Linux hosts.
+_rvdk_flash_fixup_gpt_backup() {
+    local os_type="$1"
+    local block_dev="$2"
+    local raw_dev="$3"
+    local disk_bytes="$4"
+
+    if (( disk_bytes < 1048576 || disk_bytes % 512 != 0 )); then
+        log_warn "Skipping GPT backup relocation: unexpected target size (${disk_bytes} bytes)."
+        return 0
+    fi
+
+    if [[ "$os_type" != "Darwin" ]] && command -v sgdisk >/dev/null 2>&1; then
+        if _rvdk_run_priv sgdisk -e "$block_dev" >/dev/null 2>&1; then
+            _rvdk_run_priv partprobe "$block_dev" 2>/dev/null || _rvdk_run_priv blockdev --rereadpt "$block_dev" 2>/dev/null || true
+            _rvdk_udev_settle
+            log_ok "Relocated backup GPT: ${block_dev} (sgdisk -e)"
+            return 0
+        fi
+        log_warn "sgdisk -e failed on ${block_dev}; falling back to built-in GPT backup relocator..."
+    fi
+
+    if [[ "$os_type" == "Darwin" ]]; then
+        diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+    fi
+
+    local fix_out="" fix_rc=0
+    fix_out="$(_rvdk_dev_priv "$raw_dev" python3 - "$raw_dev" "$disk_bytes" <<'PY'
+import os, struct, sys, zlib
+
+dev_path = sys.argv[1]
+disk_bytes = int(sys.argv[2])
+SECTOR = 512
+
+def read_at(fd: int, offset: int, size: int) -> bytes:
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        buf = os.read(fd, remaining)
+        if not buf:
+            raise IOError(f"Short read at offset {offset} (missing {remaining} bytes)")
+        chunks.append(buf)
+        remaining -= len(buf)
+    return b"".join(chunks)
+
+def write_at(fd: int, offset: int, data: bytes) -> None:
+    os.lseek(fd, offset, os.SEEK_SET)
+    view = memoryview(data)
+    written = 0
+    while written < len(data):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise IOError(f"Short write at offset {offset + written}")
+        written += n
+
+def calc_header_crc(hdr: bytes, hdr_size: int) -> int:
+    return zlib.crc32(hdr[:16] + b"\x00\x00\x00\x00" + hdr[20:hdr_size]) & 0xFFFFFFFF
+
+fd = os.open(dev_path, os.O_RDWR)
+try:
+    pri_sector = read_at(fd, SECTOR, SECTOR)
+    if pri_sector[0:8] != b"EFI PART":
+        print("NO_GPT")
+        sys.exit(0)
+
+    (
+        sig,
+        revision,
+        hdr_size,
+        hdr_crc,
+        reserved,
+        my_lba,
+        alt_lba,
+        first_usable,
+        last_usable,
+        disk_guid,
+        part_entry_lba,
+        num_entries,
+        entry_size,
+        part_crc,
+    ) = struct.unpack_from("<8sIIIIQQQQ16sQIII", pri_sector, 0)
+
+    if hdr_size < 92 or hdr_size > SECTOR or my_lba != 1 or num_entries == 0 or entry_size < 128 or part_entry_lba < 2:
+        sys.stderr.write("Primary GPT header fields failed sanity checks; refusing to modify.\n")
+        sys.exit(2)
+
+    if calc_header_crc(pri_sector, hdr_size) != hdr_crc:
+        sys.stderr.write("Primary GPT header CRC32 mismatch; refusing to modify.\n")
+        sys.exit(2)
+
+    part_bytes = num_entries * entry_size
+    part_sectors = (part_bytes + SECTOR - 1) // SECTOR
+    part_buf = read_at(fd, part_entry_lba * SECTOR, part_sectors * SECTOR)
+    if (zlib.crc32(part_buf[:part_bytes]) & 0xFFFFFFFF) != part_crc:
+        sys.stderr.write("Primary GPT partition entry array CRC32 mismatch; refusing to modify.\n")
+        sys.exit(2)
+
+    total_lbas = disk_bytes // SECTOR
+    new_backup_lba = total_lbas - 1
+    new_backup_part_lba = new_backup_lba - part_sectors
+    new_last_usable = new_backup_part_lba - 1
+    if new_last_usable < first_usable:
+        sys.stderr.write("Target disk too small for relocated GPT layout.\n")
+        sys.exit(2)
+
+    if alt_lba == new_backup_lba and last_usable == new_last_usable:
+        bak_sector = read_at(fd, new_backup_lba * SECTOR, SECTOR)
+        if bak_sector[0:8] == b"EFI PART":
+            bak_crc = struct.unpack_from("<I", bak_sector, 16)[0]
+            if calc_header_crc(bak_sector, hdr_size) == bak_crc:
+                print(f"SKIP {new_backup_lba} {new_last_usable}")
+                sys.exit(0)
+
+    pri_mut = bytearray(pri_sector)
+    struct.pack_into("<Q", pri_mut, 32, new_backup_lba)
+    struct.pack_into("<Q", pri_mut, 48, new_last_usable)
+    struct.pack_into("<I", pri_mut, 16, 0)
+    new_pri_crc = zlib.crc32(bytes(pri_mut[:hdr_size])) & 0xFFFFFFFF
+    struct.pack_into("<I", pri_mut, 16, new_pri_crc)
+
+    bak_mut = bytearray(pri_mut)
+    struct.pack_into("<Q", bak_mut, 24, new_backup_lba)
+    struct.pack_into("<Q", bak_mut, 32, 1)
+    struct.pack_into("<Q", bak_mut, 72, new_backup_part_lba)
+    struct.pack_into("<I", bak_mut, 16, 0)
+    new_bak_crc = zlib.crc32(bytes(bak_mut[:hdr_size])) & 0xFFFFFFFF
+    struct.pack_into("<I", bak_mut, 16, new_bak_crc)
+
+    write_at(fd, new_backup_part_lba * SECTOR, part_buf)
+    write_at(fd, new_backup_lba * SECTOR, bytes(bak_mut))
+    write_at(fd, SECTOR, bytes(pri_mut))
+    os.fsync(fd)
+    print(f"OK {new_backup_lba} {new_last_usable}")
+finally:
+    os.close(fd)
+PY
+)" || fix_rc=$?
+
+    if (( fix_rc != 0 )); then
+        log_warn "GPT backup header relocation failed on ${raw_dev} (rc=${fix_rc}); verify partition table before boot."
+        return 0
+    fi
+
+    case "$fix_out" in
+        OK\ *)
+            local bak_lba usable_lba
+            read -r _ bak_lba usable_lba <<< "$fix_out"
+            if [[ "$os_type" == "Darwin" ]]; then
+                diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+            else
+                _rvdk_run_priv partprobe "$block_dev" 2>/dev/null || _rvdk_run_priv blockdev --rereadpt "$block_dev" 2>/dev/null || true
+                _rvdk_udev_settle
+            fi
+            log_ok "Relocated backup GPT: ${block_dev} (backup LBA ${bak_lba}, last usable LBA ${usable_lba})"
+            ;;
+        SKIP\ *)
+            log_skip "Backup GPT header already aligned to tail of ${block_dev}"
+            ;;
+        NO_GPT)
+            log_warn "Image on ${block_dev} is not GPT; skipped backup GPT header relocation."
+            ;;
+    esac
+}
+
 _rvdk_find_macos_e2fs_dir() {
     local brew_e2fs=""
     brew_e2fs="$(brew --prefix e2fsprogs 2>/dev/null || true)"
@@ -740,6 +1113,351 @@ EOF
     fi
 }
 
+_rvdk_resolve_ssh_pubkey() {
+    local spec="$1"
+    local real_home="$2"
+    local resolved=""
+
+    if [[ "$spec" == "auto" ]]; then
+        local cand
+        for cand in \
+            "${real_home}/.ssh/id_ed25519.pub" \
+            "${real_home}/.ssh/id_rsa.pub" \
+            "${real_home}/.ssh/id_ecdsa.pub"; do
+            if [[ -f "$cand" && -r "$cand" ]]; then
+                resolved="$cand"
+                break
+            fi
+        done
+        if [[ -z "$resolved" ]]; then
+            log_fatal "Option '--ssh-key auto' found no readable public key in ${real_home}/.ssh/{id_ed25519,id_rsa,id_ecdsa}.pub. Pass --ssh-key /path/to/key.pub."
+        fi
+    else
+        resolved="${spec/#\~/$real_home}"
+        if [[ ! -f "$resolved" || ! -r "$resolved" ]]; then
+            log_fatal "SSH public key file not found or unreadable: ${resolved}"
+        fi
+    fi
+
+    if ! python3 - "$resolved" <<'PY'
+import re, sys
+
+key_re = re.compile(
+    r"^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+[A-Za-z0-9+/=]{20,}(?:\s+.*)?$"
+)
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    lines = fh.read().splitlines()
+
+valid = 0
+for raw in lines:
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        continue
+    if "PRIVATE KEY" in line:
+        sys.stderr.write("Refusing to inject a PRIVATE key file! Pass a public key (.pub) instead.\n")
+        sys.exit(2)
+    if key_re.match(line):
+        valid += 1
+
+if valid == 0:
+    sys.stderr.write("No valid OpenSSH public key lines found.\n")
+    sys.exit(1)
+PY
+    then
+        log_fatal "Invalid SSH public key file: ${resolved} (expected OpenSSH .pub file)."
+    fi
+
+    printf '%s\n' "$resolved"
+}
+
+# Offline ext4 SSH pre-seeding via debugfs (works on macOS + Linux without mounting):
+#   1. Injects validated OpenSSH public key(s) into <home>/.ssh/authorized_keys (0700/0600)
+#   2. Clears forced password expiry (sp_lstchg == 0 -> today UTC epoch day) in /etc/shadow
+#      so first SSH login never triggers OpenSSH ControlMaster force_pwchange loops
+#   3. Drops /etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf to lock network SSH to pubkey-only
+#      while preserving local sudo / serial UART recovery until Day-0 bootstrap provisions admin accounts.
+_rvdk_seed_ext4_ssh_access() {
+    local debugfs_bin="$1"
+    local root_slice="$2"
+    local ssh_key_file="$3"
+    local ssh_user_hint="${4:-}"
+
+    [[ -n "$ssh_key_file" ]] || return 0
+    if [[ -z "$debugfs_bin" || ! -x "$debugfs_bin" ]]; then
+        log_warn "debugfs not available; skipping offline --ssh-key pre-seeding on ${root_slice}."
+        return 1
+    fi
+
+    local passwd_raw=""
+    passwd_raw="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "cat /etc/passwd" "$root_slice" 2>/dev/null || true)"
+    if [[ -z "$passwd_raw" ]]; then
+        log_warn "Unable to read /etc/passwd from ${root_slice}; skipping offline --ssh-key pre-seeding."
+        return 1
+    fi
+
+    local user_spec=""
+    if ! user_spec="$(RVDK_SSH_PASSWD="$passwd_raw" python3 - "$ssh_user_hint" <<'PY'
+import os, re, sys
+
+hint = sys.argv[1].strip()
+entries = []
+for raw in os.environ.get("RVDK_SSH_PASSWD", "").splitlines():
+    parts = raw.split(":")
+    if len(parts) < 6:
+        continue
+    name, _, uid_s, gid_s, _, home = parts[:6]
+    if not uid_s.isdigit() or not gid_s.isdigit():
+        continue
+    entries.append((name, int(uid_s), int(gid_s), home))
+
+chosen = None
+if hint:
+    for e in entries:
+        if e[0] == hint:
+            chosen = e
+            break
+    if chosen is None:
+        sys.stderr.write(f"Requested --ssh-user '{hint}' not found in target /etc/passwd.\n")
+        sys.exit(2)
+else:
+    for e in entries:
+        if e[0] == "ubuntu" and e[1] >= 1000 and e[3].startswith("/home/"):
+            chosen = e
+            break
+    if chosen is None:
+        for e in entries:
+            if e[1] == 1000 and e[3].startswith("/home/"):
+                chosen = e
+                break
+    if chosen is None:
+        for e in entries:
+            if e[0] == "root" and e[1] == 0:
+                chosen = e
+                break
+
+if chosen is None:
+    sys.stderr.write("Could not resolve a target SSH user in /etc/passwd.\n")
+    sys.exit(1)
+
+name, uid, gid, home = chosen
+if not re.match(r"^/(?:home/[A-Za-z0-9._-]+|root)$", home):
+    sys.stderr.write(f"Refusing unsafe home directory '{home}' for user '{name}'.\n")
+    sys.exit(3)
+
+print(f"{name}|{uid}|{gid}|{home}")
+PY
+)"; then
+        log_warn "Skipping offline --ssh-key pre-seeding on ${root_slice}: could not resolve target account."
+        return 1
+    fi
+
+    local target_user="" target_uid="" target_gid="" target_home=""
+    IFS='|' read -r target_user target_uid target_gid target_home <<< "$user_spec"
+
+    _rvdk_flash_register_cleanup
+    local old_umask
+    old_umask="$(umask)"
+    umask 077
+
+    local tmp_ak tmp_shadow_in tmp_shadow tmp_sshd tmp_cmds
+    tmp_ak="$(mktemp "/tmp/rvdk_ak.XXXXXX")"
+    tmp_shadow_in="$(mktemp "/tmp/rvdk_shadow_in.XXXXXX")"
+    tmp_shadow="$(mktemp "/tmp/rvdk_shadow.XXXXXX")"
+    tmp_sshd="$(mktemp "/tmp/rvdk_sshd.XXXXXX")"
+    tmp_cmds="$(mktemp "/tmp/rvdk_ssh_dbg.XXXXXX")"
+    _RVDK_TMPFILES+=("$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cmds")
+    umask "$old_umask"
+
+    local ak_path="${target_home}/.ssh/authorized_keys"
+    local existing_ak=""
+    existing_ak="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "cat ${ak_path}" "$root_slice" 2>/dev/null || true)"
+
+    if ! RVDK_SSH_EXISTING_AK="$existing_ak" python3 - "$ssh_key_file" "$tmp_ak" <<'PY'
+import os, re, sys
+
+key_re = re.compile(
+    r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+([A-Za-z0-9+/=]{20,})(?:\s+.*)?$"
+)
+existing_lines = [ln.rstrip("\r\n") for ln in os.environ.get("RVDK_SSH_EXISTING_AK", "").splitlines() if ln.strip()]
+seen = set()
+merged = []
+for ln in existing_lines:
+    m = key_re.match(ln.strip())
+    if m:
+        sig = (m.group(1), m.group(2))
+        if sig in seen:
+            continue
+        seen.add(sig)
+    merged.append(ln)
+
+added = 0
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = key_re.match(line)
+        if not m:
+            continue
+        sig = (m.group(1), m.group(2))
+        if sig not in seen:
+            seen.add(sig)
+            merged.append(line)
+            added += 1
+
+if not merged:
+    sys.exit(1)
+
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.write("\n".join(merged) + "\n")
+PY
+    then
+        rm -f "$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cmds"
+        if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+            _rvdk_untrack_tmpfile "$tmp_ak"
+            _rvdk_untrack_tmpfile "$tmp_shadow_in"
+            _rvdk_untrack_tmpfile "$tmp_shadow"
+            _rvdk_untrack_tmpfile "$tmp_sshd"
+            _rvdk_untrack_tmpfile "$tmp_cmds"
+        fi
+        log_warn "Failed to build authorized_keys payload from ${ssh_key_file}."
+        return 1
+    fi
+
+    : > "$tmp_cmds"
+    local stat_home="" stat_ssh_dir="" stat_parent=""
+    if [[ "$target_home" == /home/* ]]; then
+        stat_parent="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /home" "$root_slice" 2>/dev/null || true)"
+        if ! grep -q "Type: directory" <<< "$stat_parent"; then
+            cat <<EOF >> "$tmp_cmds"
+mkdir /home
+sif /home uid 0
+sif /home gid 0
+sif /home mode 040755
+EOF
+        fi
+    fi
+
+    stat_home="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat ${target_home}" "$root_slice" 2>/dev/null || true)"
+    if ! grep -q "Type: directory" <<< "$stat_home"; then
+        local home_mode="040755"
+        [[ "$target_home" == "/root" ]] && home_mode="040700"
+        cat <<EOF >> "$tmp_cmds"
+mkdir ${target_home}
+sif ${target_home} uid ${target_uid}
+sif ${target_home} gid ${target_gid}
+sif ${target_home} mode ${home_mode}
+EOF
+    fi
+
+    stat_ssh_dir="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat ${target_home}/.ssh" "$root_slice" 2>/dev/null || true)"
+    if ! grep -q "Type: directory" <<< "$stat_ssh_dir"; then
+        printf 'mkdir %s/.ssh\n' "$target_home" >> "$tmp_cmds"
+    fi
+    cat <<EOF >> "$tmp_cmds"
+sif ${target_home}/.ssh uid ${target_uid}
+sif ${target_home}/.ssh gid ${target_gid}
+sif ${target_home}/.ssh mode 040700
+rm ${ak_path}
+write ${tmp_ak} ${ak_path}
+sif ${ak_path} uid ${target_uid}
+sif ${ak_path} gid ${target_gid}
+sif ${ak_path} mode 0100600
+EOF
+
+    local -a actions=("authorized_keys")
+
+    # Clear forced password expiry (sp_lstchg == 0) in /etc/shadow for target_user
+    local stat_shadow=""
+    if _rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "cat /etc/shadow" "$root_slice" > "$tmp_shadow_in" 2>/dev/null && [[ -s "$tmp_shadow_in" ]]; then
+        local shadow_rc=0
+        python3 - "$target_user" "$tmp_shadow_in" "$tmp_shadow" <<'PY' || shadow_rc=$?
+import sys, time
+
+target = sys.argv[1]
+today_days = str(int(time.time()) // 86400)
+with open(sys.argv[2], "r", encoding="utf-8", errors="replace") as in_fh:
+    lines = in_fh.read().splitlines()
+changed = False
+out_lines = []
+for line in lines:
+    parts = line.split(":")
+    if len(parts) >= 3 and parts[0] == target and parts[2] in ("", "0"):
+        parts[2] = today_days
+        line = ":".join(parts)
+        changed = True
+    out_lines.append(line)
+
+if not changed:
+    sys.exit(3)
+
+with open(sys.argv[3], "w", encoding="utf-8") as fh:
+    fh.write("\n".join(out_lines) + "\n")
+PY
+        if (( shadow_rc == 0 )); then
+            stat_shadow="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/shadow" "$root_slice" 2>/dev/null || true)"
+            local sh_uid="0" sh_gid="42"
+            sh_uid="$(awk '{for(i=1;i<=NF;i++) if($i=="User:") {print $(i+1); exit}}' <<< "$stat_shadow" | tr -dc '0-9' || true)"
+            sh_gid="$(awk '{for(i=1;i<=NF;i++) if($i=="Group:") {print $(i+1); exit}}' <<< "$stat_shadow" | tr -dc '0-9' || true)"
+            [[ "$sh_uid" =~ ^[0-9]+$ ]] || sh_uid="0"
+            [[ "$sh_gid" =~ ^[0-9]+$ ]] || sh_gid="42"
+            cat <<EOF >> "$tmp_cmds"
+rm /etc/shadow
+write ${tmp_shadow} /etc/shadow
+sif /etc/shadow uid ${sh_uid}
+sif /etc/shadow gid ${sh_gid}
+sif /etc/shadow mode 0100640
+EOF
+            actions+=("shadow-expiry-cleared")
+        fi
+    fi
+
+    # Lock network SSH to pubkey-only via /etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf
+    local stat_sshd_d=""
+    stat_sshd_d="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/ssh/sshd_config.d" "$root_slice" 2>/dev/null || true)"
+    if grep -q "Type: directory" <<< "$stat_sshd_d"; then
+        {
+            printf '# Provisioned offline by RVDK flasher (--ssh-key)\n'
+            printf '# Keeps factory password off the network while preserving local sudo/UART recovery.\n'
+            printf 'PubkeyAuthentication yes\n'
+            printf 'PasswordAuthentication no\n'
+            printf 'KbdInteractiveAuthentication no\n'
+            if [[ "$target_user" == "root" ]]; then
+                printf 'PermitRootLogin prohibit-password\n'
+            fi
+        } > "$tmp_sshd"
+        cat <<EOF >> "$tmp_cmds"
+rm /etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf
+write ${tmp_sshd} /etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf
+sif /etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf uid 0
+sif /etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf gid 0
+sif /etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf mode 0100644
+EOF
+        actions+=("sshd-keyonly")
+    fi
+
+    local dbg_rc=0
+    _rvdk_dev_priv "$root_slice" "$debugfs_bin" -w -f "$tmp_cmds" "$root_slice" >/dev/null 2>&1 || dbg_rc=$?
+
+    rm -f "$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cmds"
+    if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+        _rvdk_untrack_tmpfile "$tmp_ak"
+        _rvdk_untrack_tmpfile "$tmp_shadow_in"
+        _rvdk_untrack_tmpfile "$tmp_shadow"
+        _rvdk_untrack_tmpfile "$tmp_sshd"
+        _rvdk_untrack_tmpfile "$tmp_cmds"
+    fi
+
+    if (( dbg_rc != 0 )); then
+        log_warn "Offline --ssh-key debugfs update failed on ${root_slice} (rc=${dbg_rc}); verify target before first boot."
+        return 1
+    fi
+
+    log_ok "Pre-seeded SSH access: ${target_user}@${root_slice} (${actions[*]})"
+    return 0
+}
+
+
 _rvdk_flash_rewrite_target_configs() {
     local mnt_root="$1"
     local old_uuid="$2"
@@ -753,7 +1471,7 @@ _rvdk_flash_rewrite_target_configs() {
     [[ -n "$canon_root" ]] || return 1
 
     local check_dir canon_dir
-    for check_dir in etc boot boot/extlinux boot/boot boot/boot/extlinux boot/spacemit boot/efi; do
+    for check_dir in etc boot boot/extlinux boot/boot boot/boot/extlinux boot/spacemit boot/efi boot/efi/EFI boot/efi/EFI/ubuntu boot/grub; do
         if [[ -e "${mnt_root}/${check_dir}" || -L "${mnt_root}/${check_dir}" ]]; then
             canon_dir="$(readlink -f "${mnt_root}/${check_dir}" 2>/dev/null || true)"
             if [[ -z "$canon_dir" || ( "$canon_dir" != "$canon_root" && "$canon_dir" != "${canon_root}/"* ) ]]; then
@@ -772,6 +1490,8 @@ _rvdk_flash_rewrite_target_configs() {
         boot/extlinux/extlinux.conf
         boot/boot/extlinux/extlinux.conf
         boot/efi/extlinux.conf
+        boot/efi/EFI/ubuntu/grub.cfg
+        boot/grub/grub.cfg
         boot/uEnv.txt
     )
 
@@ -915,6 +1635,8 @@ _rvdk_flash_postprocess_raw() {
     local regen_uuid="$5"
     local emmc_boot0="$6"
     local board_arch="${7:-}"
+    local ssh_key_file="${8:-}"
+    local ssh_user_hint="${9:-}"
 
     if [[ -n "$root_label" && ! "$root_label" =~ ^[a-zA-Z0-9_.-]{1,16}$ ]]; then
         log_fatal "Invalid ext4 root label '${root_label}' (max 16 chars: [a-zA-Z0-9_.-])."
@@ -978,6 +1700,12 @@ _rvdk_flash_postprocess_raw() {
         fi
 
         _rvdk_seed_ext4_rtc_floor "$debugfs_bin" "$tune2fs_bin" "$root_slice"
+    if [[ -n "$ssh_key_file" ]]; then
+        _rvdk_seed_ext4_ssh_access "$debugfs_bin" "$root_slice" "$ssh_key_file" "$ssh_user_hint" || true
+    fi
+        if [[ -n "$ssh_key_file" ]]; then
+            _rvdk_seed_ext4_ssh_access "$debugfs_bin" "$root_slice" "$ssh_key_file" "$ssh_user_hint" || true
+        fi
         if [[ -n "$e2fsck_bin" && -x "$e2fsck_bin" ]]; then
             _rvdk_dev_priv "$root_slice" "$e2fsck_bin" -pf "$root_slice" >/dev/null 2>&1 || true
         fi
@@ -1389,8 +2117,8 @@ boards_root = sys.argv[1]
 target_manifest = sys.argv[2]
 cache_dirs = sys.argv[3:]
 
-IMAGE_RE = re.compile(r"\.(?:img|raw|iso|bin)(?:\.(?:zst|xz|bz2|gz))?$", re.IGNORECASE)
-SIDECAR_SUFFIXES = (".sha256.tmp", ".sha256", ".part")
+IMAGE_RE = re.compile(r"\.(?:img|raw|iso|bin)(?:\.(?:zst|xz|bz2|gz|7z(?:\.\d{3})?))?$", re.IGNORECASE)
+SIDECAR_SUFFIXES = (".sha256.tmp", ".sha256", ".md5", ".part")
 STAGE_STAMP_SUFFIX = ".rvdk-stage.sha256"
 
 
@@ -1489,11 +2217,16 @@ for mpath in manifest_paths:
     for med_name, spec in media.items():
         if not isinstance(spec, dict):
             continue
-        for cand in (
+        cands = [
             safe_filename(spec.get("image", "")),
             url_basename(spec.get("url", "")),
             url_basename(spec.get("fallback_url", "")),
-        ):
+        ]
+        for part in spec.get("parts") or []:
+            if isinstance(part, dict):
+                cands.append(safe_filename(part.get("name", "")))
+                cands.append(url_basename(part.get("url", "")))
+        for cand in cands:
             if cand:
                 imgs.add(cand)
                 all_manifest_images.add(cand)
@@ -1712,20 +2445,22 @@ Usage:
   rvdk flash <board_tag_or_vendor/board> <medium> <disk_number_or_path> [options]
 
 Options:
-  -d, --device <disk>          Target disk number (macOS: 4 or /dev/disk4) or block path (Linux: /dev/sdX, /dev/mmcblk2)
+  -d, --device <disk>          Target disk number (macOS: 4 or /dev/disk4) or block path (Linux: /dev/sdX, /dev/nvmeXn1, /dev/mmcblk2)
   -i, --image <path>           Flash a local image file instead of cached/mirror image
       --sha256 <hex64>         Expected SHA-256 digest for custom or remote image
       --allow-remote-sha256    Trust same-origin .sha256 sidecar when media.json has no pinned digest
       --root-label <label>     Override post-flash ext4 root filesystem label (max 16 chars)
       --no-root-label          Skip post-flash ext4 root filesystem labeling
+      --ssh-key <path|auto>    Pre-seed OpenSSH pubkey offline into ext4 rootfs, clear shadow expiry & enable key-only SSH
+      --ssh-user <name>        Target account for --ssh-key pre-seeding (default: auto-detect ubuntu/UID 1000/root)
       --insecure-skip-sha256   Bypass mandatory SHA-256 verification (NOT recommended)
-      --allow-non-removable    Allow targeting non-USB/MMC drives on Linux (still blocks OS/swap disks)
+      --allow-non-removable    Allow fixed external enclosures (macOS) or direct PCIe NVMe/SATA drives (Linux; still blocks OS/swap disks)
   -t, --tune <data|ai|iot>     Target DeepTune profile (sd_bootstrap media)
       --hostname <name>        Optional target hostname override (sd_bootstrap media)
       --stage-dir <dir>        Stage config/artifacts directory (sd_bootstrap media)
       --stage-only [<dir>]     Stage artifacts without touching block devices (sd_bootstrap media)
-  -n, --dry-run                Dry-run preflight check (sd_bootstrap media)
-      --force                  Override the 256 GiB large-drive safety ceiling
+  -n, --dry-run                Run safety interlocks & print flash plan without downloading or modifying disks
+      --force                  Override the large-drive safety ceiling (256 GiB default; 2048 GiB for NVMe)
   -y, --yes                    Skip interactive confirmation prompt
   -h, --help                   Show this help message
 EOF
@@ -1748,6 +2483,8 @@ rvdk_flash_main() {
     local image_path=""
     local cli_sha256=""
     local cli_root_label=""
+    local cli_ssh_key="${RVDK_FLASH_SSH_KEY:-}"
+    local cli_ssh_user="${RVDK_FLASH_SSH_USER:-}"
     local bootstrap_hostname=""
     local bootstrap_tune=""
     local bootstrap_stage_dir=""
@@ -1771,6 +2508,10 @@ rvdk_flash_main() {
             --allow-remote-sha256)   allow_remote_sha256="true"; shift ;;
             --root-label)            [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; cli_root_label="${2:-}"; shift 2 ;;
             --no-root-label)         skip_root_label="true"; shift ;;
+            --ssh-key)               [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; cli_ssh_key="${2:-}"; shift 2 ;;
+            --ssh-key=*)             cli_ssh_key="${1#*=}"; [[ -z "$cli_ssh_key" ]] && log_fatal "Option '--ssh-key=' requires an argument."; shift ;;
+            --ssh-user)              [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; cli_ssh_user="${2:-}"; shift 2 ;;
+            --ssh-user=*)            cli_ssh_user="${1#*=}"; [[ -z "$cli_ssh_user" ]] && log_fatal "Option '--ssh-user=' requires an argument."; shift ;;
             --hostname)              [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; bootstrap_hostname="${2:-}"; shift 2 ;;
             -t|--tune)               [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; bootstrap_tune="${2:-}"; shift 2 ;;
             --tune=*)                bootstrap_tune="${1#*=}"; [[ -z "$bootstrap_tune" ]] && log_fatal "Option '--tune=' requires an argument."; shift ;;
@@ -1843,6 +2584,16 @@ raw_min_img = m.get("min_image_mib")
 min_img_val = 100 if raw_min_img is None else raw_min_img
 raw_min_size = m.get("min_size_gib")
 min_size_val = 8 if raw_min_size is None else raw_min_size
+raw_max_safe = m.get("max_safe_gib")
+max_safe_val = 256 if raw_max_safe is None else raw_max_safe
+parts_lines = []
+for part in m.get("parts") or []:
+    if isinstance(part, dict):
+        p_name = str(part.get("name", "")).replace("|", "").replace("\n", "").strip()
+        p_url = str(part.get("url", "")).replace("|", "").replace("\n", "").strip()
+        p_sha = str(part.get("sha256", "")).replace("|", "").replace("\n", "").strip()
+        if p_name and p_url:
+            parts_lines.append(f"{p_name}|{p_url}|{p_sha}")
 fields = [
     doc.get("board", ""),
     doc.get("tag", ""),
@@ -1863,10 +2614,18 @@ fields = [
     "true" if m.get("emmc_uboot_boot0") else "false",
     str(min_size_val),
     str(min_img_val),
+    str(max_safe_val),
+    m.get("extracted_md5", ""),
+    "true" if m.get("require_512b_sector") else "false",
+    "true" if m.get("gpt_fixup") else "false",
+    "\n".join(parts_lines),
     "\n".join(m.get("post_flash_notes") or []),
 ]
-for item in fields[:-1]:
+for item in fields[:-2]:
     print(item.replace("\n", " "))
+print("---PARTS---")
+if fields[-2]:
+    print(fields[-2])
 print("---NOTES---")
 if fields[-1]:
     print(fields[-1])
@@ -1875,7 +2634,7 @@ PY
         log_fatal "Failed to resolve medium '${medium}' in ${manifest_path}."
     fi
 
-    local board_id board_tag board_name board_arch flash_mode script_rel default_img manifest_sha custom_url fallback_url fallback_sha uboot_payload fs_label root_part manifest_root_label regen_root_uuid emmc_uboot_boot0 min_size_gib min_image_mib
+    local board_id board_tag board_name board_arch flash_mode script_rel default_img manifest_sha custom_url fallback_url fallback_sha uboot_payload fs_label root_part manifest_root_label regen_root_uuid emmc_uboot_boot0 min_size_gib min_image_mib max_safe_gib extracted_md5 require_512b_sector gpt_fixup
     {
         IFS= read -r board_id
         IFS= read -r board_tag
@@ -1896,7 +2655,15 @@ PY
         IFS= read -r emmc_uboot_boot0
         IFS= read -r min_size_gib
         IFS= read -r min_image_mib
+        IFS= read -r max_safe_gib
+        IFS= read -r extracted_md5
+        IFS= read -r require_512b_sector
+        IFS= read -r gpt_fixup
     } <<< "$parsed_spec"
+    local _after_parts="${parsed_spec#*---PARTS---}"
+    local manifest_parts="${_after_parts%%---NOTES---*}"
+    manifest_parts="${manifest_parts#$'\n'}"
+    manifest_parts="${manifest_parts%$'\n'}"
     local post_notes="${parsed_spec#*---NOTES---}"
     post_notes="${post_notes#$'\n'}"
 
@@ -1960,14 +2727,15 @@ PY
     local mirror_url="${RVDK_MIRROR_URL:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1}"
     [[ "$min_size_gib" =~ ^[0-9]+$ ]] || min_size_gib=8
     [[ "$min_image_mib" =~ ^[1-9][0-9]*$ ]] || min_image_mib=100
+    [[ "$max_safe_gib" =~ ^[1-9][0-9]*$ ]] || max_safe_gib=256
     local min_bytes=$(( min_size_gib * 1024 * 1024 * 1024 ))
     local min_image_bytes=$(( min_image_mib * 1024 * 1024 ))
-    local max_safe_bytes=$(( 256 * 1024 * 1024 * 1024 ))
+    local max_safe_bytes=$(( max_safe_gib * 1024 * 1024 * 1024 ))
 
     # ==========================================================================
     # 1. PLATFORM-SPECIFIC DEVICE RESOLUTION & HARDWARE SAFETY INTERLOCKS
     # ==========================================================================
-    local block_dev="" raw_dev="" media_name="" disk_bytes=0 mkfs_ext4="" disk_num=""
+    local block_dev="" raw_dev="" media_name="" disk_bytes=0 mkfs_ext4="" disk_num="" logical_sector_bytes=0
 
     if [[ "$os_type" == "Darwin" ]]; then
         disk_num="$target_arg"
@@ -1986,20 +2754,46 @@ PY
         block_dev="/dev/disk${disk_num}"
         raw_dev="/dev/rdisk${disk_num}"
 
+        local root_info="" root_phys_store="" root_whole_disk=""
+        root_info="$(diskutil info / 2>/dev/null || true)"
+        if [[ -n "$root_info" ]] && grep -qE '^[[:space:]]*Mount Point:[[:space:]]*/$' <<< "$root_info"; then
+            root_phys_store="$(awk '/^[[:space:]]*APFS Physical Store:[[:space:]]*/ { sub(/^[[:space:]]*APFS Physical Store:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$root_info")"
+            root_whole_disk="$(awk '/^[[:space:]]*Part of Whole:[[:space:]]*/ { sub(/^[[:space:]]*Part of Whole:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$root_info")"
+            root_phys_store="${root_phys_store%%s[0-9]*}"
+            if [[ -n "$root_phys_store" && "$root_phys_store" == "disk${disk_num}" ]] || [[ -n "$root_whole_disk" && "$root_whole_disk" == "disk${disk_num}" ]]; then
+                log_fatal "Safety Interlock: ${block_dev} backs the active macOS root volume ('/'). Aborting!"
+            fi
+        fi
+
         local disk_info
         disk_info="$(diskutil info "$block_dev" 2>/dev/null || true)"
         [[ -z "$disk_info" ]] && log_fatal "Device ${block_dev} does not exist. Check 'diskutil list external physical'."
 
-        local is_internal is_removable is_virtual disk_size_line
+        local is_internal is_removable is_virtual io_content disk_size_line block_size_line protocol_str
         is_internal="$(awk '/^[[:space:]]*Device Location:[[:space:]]*/ { sub(/^[[:space:]]*Device Location:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
         is_removable="$(awk '/^[[:space:]]*Removable Media:[[:space:]]*/ { sub(/^[[:space:]]*Removable Media:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
         is_virtual="$(awk '/^[[:space:]]*Virtual:[[:space:]]*/ { sub(/^[[:space:]]*Virtual:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
+        io_content="$(awk '/^[[:space:]]*Content \(IOContent\):[[:space:]]*/ { sub(/^[[:space:]]*Content \(IOContent\):[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
+        protocol_str="$(awk '/^[[:space:]]*Protocol:[[:space:]]*/ { sub(/^[[:space:]]*Protocol:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
         media_name="$(awk '/^[[:space:]]*Device \/ Media Name:[[:space:]]*/ { sub(/^[[:space:]]*Device \/ Media Name:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
         disk_size_line="$(awk '/^[[:space:]]*Disk Size:[[:space:]]*/ { sub(/^[[:space:]]*Disk Size:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
+        block_size_line="$(awk '/^[[:space:]]*Device Block Size:[[:space:]]*/ { sub(/^[[:space:]]*Device Block Size:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }' <<< "$disk_info")"
         disk_bytes="$(grep -oE '\([0-9]+ Bytes\)' <<< "$disk_size_line" | tr -dc '0-9' || echo 0)"
         [[ -z "$disk_bytes" ]] && disk_bytes=0
+        logical_sector_bytes="$(grep -oE '[0-9]+' <<< "$block_size_line" | head -n1 || echo 0)"
+        [[ -z "$logical_sector_bytes" ]] && logical_sector_bytes=0
 
-        if [[ "$is_internal" != "External" || "$is_virtual" == "Yes" || "$is_removable" != "Removable" ]]; then
+        if [[ "$io_content" == *APFS* || "$media_name" == *APFS* || "$media_name" == *Synthesized* ]]; then
+            log_fatal "Safety Interlock: ${block_dev} (${media_name:-unknown}) rejected (APFS/synthesized container). Aborting."
+        fi
+        if [[ "$is_internal" != "External" || "$is_virtual" == "Yes" ]]; then
+            log_fatal "Safety Interlock: ${block_dev} (${media_name:-unknown}) rejected (location=${is_internal:-unknown}, removable=${is_removable:-unknown}, virtual=${is_virtual:-unknown}); requires External, non-Virtual media! Aborting."
+        fi
+        if [[ "$medium" == "nvme" || "$allow_non_removable" == "true" ]]; then
+            if [[ "$is_removable" != "Removable" && "$is_removable" != "Fixed" ]]; then
+                log_fatal "Safety Interlock: ${block_dev} (${media_name:-unknown}) rejected (location=${is_internal:-unknown}, removable=${is_removable:-unknown}, virtual=${is_virtual:-unknown}); requires External physical media! Aborting."
+            fi
+        elif [[ "$is_removable" != "Removable" ]]; then
             log_fatal "Safety Interlock: ${block_dev} (${media_name:-unknown}) rejected (location=${is_internal:-unknown}, removable=${is_removable:-unknown}, virtual=${is_virtual:-unknown}); requires External, non-Virtual, Removable media! Aborting."
         fi
 
@@ -2010,11 +2804,13 @@ PY
             [[ ! -x "$mkfs_ext4" ]] && log_fatal "macOS requires Homebrew e2fsprogs to build U-Boot ext4 media. Run: brew install e2fsprogs"
         fi
 
-        log_info "Target macOS Media : ${block_dev} -> ${raw_dev} (${media_name} | ${disk_size_line})"
+        local sector_tag=""
+        (( logical_sector_bytes > 0 )) && sector_tag=" | ${logical_sector_bytes}B LBA"
+        log_info "Target macOS Media : ${block_dev} -> ${raw_dev} (${media_name}${protocol_str:+ | ${protocol_str}} | ${disk_size_line}${sector_tag})"
     else
         case "$target_arg" in
             ""|*[!0-9]*) ;;
-            *) log_fatal "On Linux, specify the full block device path (e.g., /dev/sdX or /dev/mmcblk2)." ;;
+            *) log_fatal "On Linux, specify the full block device path (e.g., /dev/sdX, /dev/nvmeXn1, or /dev/mmcblk2)." ;;
         esac
         block_dev="$target_arg"
         raw_dev="$target_arg"
@@ -2047,19 +2843,59 @@ PY
                 is_mmc_target="true"
             fi
             if [[ "${rm_flag:-0}" != "1" && "${hotplug_flag:-0}" != "1" && "$tran_type" != "usb" && "$tran_type" != "mmc" && "$is_mmc_target" != "true" ]]; then
+                if [[ "$medium" == "nvme" && "$tran_type" == "nvme" ]]; then
+                    log_fatal "Safety Interlock: ${block_dev} is a direct PCIe NVMe disk (RM=${rm_flag:-0}, TRAN=nvme). Pass --allow-non-removable if targeting this internal/direct M.2 slot intentionally (OS/boot/swap disks remain strictly blocked)."
+                fi
                 log_fatal "Safety Interlock: ${block_dev} is not flagged as removable/USB/MMC (RM=${rm_flag:-0}, HOTPLUG=${hotplug_flag:-0}, TRAN=${tran_type:-none}). Pass --allow-non-removable if intentional."
             fi
         fi
 
         disk_bytes="$(lsblk -b -dn -o SIZE "$block_dev" 2>/dev/null | head -n1 | tr -dc '0-9' || echo 0)"
         [[ -z "$disk_bytes" ]] && disk_bytes=0
+        logical_sector_bytes="$(lsblk -dn -o LOG-SEC "$block_dev" 2>/dev/null | head -n1 | tr -dc '0-9' || echo 0)"
+        if [[ -z "$logical_sector_bytes" || "$logical_sector_bytes" == "0" ]]; then
+            local _sys_lbs=""
+            _sys_lbs="/sys/block/$(basename "$block_dev")/queue/logical_block_size"
+            if [[ -r "$_sys_lbs" ]]; then
+                logical_sector_bytes="$(tr -dc '0-9' < "$_sys_lbs" || echo 0)"
+            elif command -v blockdev >/dev/null 2>&1; then
+                logical_sector_bytes="$(_rvdk_run_priv blockdev --getss "$block_dev" 2>/dev/null | tr -dc '0-9' || echo 0)"
+            fi
+        fi
+        [[ -z "$logical_sector_bytes" ]] && logical_sector_bytes=0
         media_name="$(lsblk -dn -o VENDOR,MODEL,SIZE "$block_dev" 2>/dev/null | xargs || echo "$block_dev")"
         if [[ "$flash_mode" == "uboot_ext4" ]]; then
             mkfs_ext4="$(command -v mkfs.ext4 || echo /sbin/mkfs.ext4)"
             [[ ! -x "$mkfs_ext4" ]] && log_fatal "mkfs.ext4 (e2fsprogs) is required to build U-Boot ext4 media."
         fi
 
-        log_info "Target Linux Media : ${raw_dev} (${media_name})"
+        local sector_tag=""
+        (( logical_sector_bytes > 0 )) && sector_tag=" | ${logical_sector_bytes}B LBA"
+        log_info "Target Linux Media : ${raw_dev} (${media_name}${sector_tag})"
+    fi
+
+    local resolved_ssh_key=""
+    if [[ -n "$cli_ssh_user" && ! "$cli_ssh_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        log_fatal "Invalid --ssh-user '${cli_ssh_user}' (expected POSIX username)."
+    fi
+    if [[ -n "$cli_ssh_key" ]]; then
+        resolved_ssh_key="$(_rvdk_resolve_ssh_pubkey "$cli_ssh_key" "$REAL_HOME")"
+        if [[ "$flash_mode" == "raw" ]]; then
+            if [[ "$os_type" == "Darwin" ]]; then
+                local _e2fs_chk=""
+                _e2fs_chk="$(_rvdk_find_macos_e2fs_dir || true)"
+                if [[ ! -x "${_e2fs_chk}/debugfs" ]] && ! command -v debugfs >/dev/null 2>&1; then
+                    log_fatal "macOS requires Homebrew e2fsprogs (debugfs) for --ssh-key offline pre-seeding. Run: brew install e2fsprogs"
+                fi
+            elif ! command -v debugfs >/dev/null 2>&1 && [[ ! -x /sbin/debugfs ]]; then
+                log_fatal "Linux requires e2fsprogs (debugfs) for --ssh-key offline pre-seeding. Run: sudo apt-get install e2fsprogs"
+            fi
+        fi
+        log_info "SSH Key Pre-Seed   : ${resolved_ssh_key}${cli_ssh_user:+ (user=${cli_ssh_user})}"
+    fi
+
+    if [[ "$require_512b_sector" == "true" ]] && (( logical_sector_bytes > 0 && logical_sector_bytes != 512 )); then
+        log_fatal "Safety Interlock: ${block_dev} (${media_name}) uses ${logical_sector_bytes}-byte logical sectors (4Kn), but ${board_name} (${medium}) GPT image requires 512-byte logical sectors (512e). Reformat the NVMe namespace to 512B LBA first on Linux (inspect with 'sudo nvme id-ns -H ${block_dev}', then 'sudo nvme format ${block_dev} --lbaf=0')."
     fi
 
     if (( disk_bytes > 0 && disk_bytes < min_bytes )); then
@@ -2067,7 +2903,34 @@ PY
     fi
 
     if (( disk_bytes > max_safe_bytes )) && [[ "$force_large_disk" != "true" ]]; then
-        log_fatal "Safety Interlock: ${block_dev} (${media_name}) exceeds 256 GiB. Pass --force if wiping a large drive is intentional."
+        log_fatal "Safety Interlock: ${block_dev} (${media_name}) exceeds ${max_safe_gib} GiB. Pass --force if wiping a large drive is intentional."
+    fi
+
+    if [[ "$dry_run" == "true" ]]; then
+        local plan_source=""
+        if [[ -n "$image_path" ]]; then
+            image_path="${image_path/#\~/$REAL_HOME}"
+            [[ ! -f "$image_path" ]] && log_fatal "Custom image file not found: ${image_path}"
+            local dry_img_bytes
+            dry_img_bytes="$(wc -c < "$image_path" | tr -dc '0-9')"
+            [[ -z "$dry_img_bytes" ]] && dry_img_bytes=0
+            if [[ "$image_path" != *.7z && "$image_path" != *.7z.[0-9][0-9][0-9] ]] && (( dry_img_bytes < min_image_bytes )); then
+                log_fatal "Safety Interlock: ${image_path} is only ${dry_img_bytes} bytes (< ${min_image_mib} MiB). Refusing to write!"
+            fi
+            plan_source="custom=${image_path}"
+        elif [[ -n "$manifest_parts" ]]; then
+            local part_cnt=0 _pl
+            while IFS= read -r _pl; do
+                [[ -n "$_pl" ]] && part_cnt=$(( part_cnt + 1 ))
+            done <<< "$manifest_parts"
+            plan_source="multipart=${part_cnt}x7z -> ${default_img}"
+        else
+            plan_source="manifest=${default_img:-<none>}"
+        fi
+        local sector_display="unknown"
+        (( logical_sector_bytes > 0 )) && sector_display="${logical_sector_bytes}B"
+        log_ok "[DRY-RUN] Safety interlocks passed for ${board_id} (${medium}) -> ${block_dev} (${media_name}, sector=${sector_display}, mode=${flash_mode}, ${plan_source}, gpt_fixup=${gpt_fixup}${resolved_ssh_key:+, ssh_key=${resolved_ssh_key}}); zero downloads or disk writes performed."
+        return 0
     fi
 
     # ==========================================================================
@@ -2079,6 +2942,64 @@ PY
         image_path="${image_path/#\~/$REAL_HOME}"
         [[ ! -f "$image_path" ]] && log_fatal "Custom image file not found: ${image_path}"
         log_info "Using custom image : ${image_path}"
+        if [[ -n "$cli_sha256" ]]; then
+            _rvdk_flash_verify_sha256 "$image_path" "" "" "$cli_sha256" "$skip_sha256" "$REAL_USER" "$allow_remote_sha256" "false"
+        fi
+        case "$image_path" in
+            *.7z|*.7z.[0-9][0-9][0-9])
+                local custom_fp_input="" custom_fp="" custom_stage_dir="" custom_stage_stamp=""
+                if [[ "$image_path" == *.7z.[0-9][0-9][0-9] ]]; then
+                    local vol_prefix="${image_path%.[0-9][0-9][0-9]}"
+                    local vol_file
+                    for vol_file in "${vol_prefix}".[0-9][0-9][0-9]; do
+                        [[ -f "$vol_file" ]] || continue
+                        custom_fp_input+="$(rvdk_sha256_file "$vol_file") $(basename "$vol_file")"$'\n'
+                    done
+                else
+                    custom_fp_input="$(rvdk_sha256_file "$image_path") $(basename "$image_path")"$'\n'
+                fi
+                custom_fp="$(printf '%s' "$custom_fp_input" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+                mkdir -p "$cache_dir"
+                custom_stage_dir="${cache_dir}/${board_tag}-${medium}-stage"
+                custom_stage_stamp="${cache_dir}/${board_tag}-${medium}-stage.rvdk-stage.sha256"
+                _rvdk_flash_extract_7z_to_stage "$image_path" "$custom_stage_dir" "$custom_stage_stamp" "" "$custom_fp" "" "$skip_sha256" "$REAL_USER" "$os_type"
+                image_path="$_RVDK_FLASH_STAGED_IMG"
+                ;;
+        esac
+    elif [[ -n "$manifest_parts" ]]; then
+        [[ -z "$default_img" ]] && log_fatal "Multi-part manifest for ${board_id} (${medium}) requires target 'image' filename."
+        mkdir -p "$cache_dir"
+        local part_line p_name p_url p_sha p_path first_part_path=""
+        local combined_sha_input=""
+        while IFS= read -r part_line; do
+            [[ -n "$part_line" ]] || continue
+            IFS='|' read -r p_name p_url p_sha <<< "$part_line"
+            p_path="${cache_dir}/${p_name}"
+            [[ -z "$first_part_path" ]] && first_part_path="$p_path"
+            if [[ -f "$p_path" ]]; then
+                log_ok "Found cached volume: ${p_path}"
+            else
+                log_info "Downloading ${p_url}..."
+                if ! _rvdk_flash_download_to_part "$p_url" "${p_path}.part"; then
+                    rm -f "${p_path}.part" 2>/dev/null || true
+                    _RVDK_FLASH_PART_FILE=""
+                    log_fatal "Failed to download volume ${p_url}."
+                fi
+                mv -f "${p_path}.part" "$p_path"
+                _RVDK_FLASH_PART_FILE=""
+                chown "$REAL_USER" "$p_path" 2>/dev/null || true
+                log_ok "Cached volume      : ${p_path}"
+            fi
+            _rvdk_flash_verify_sha256 "$p_path" "${p_path}.sha256" "${p_url}.sha256" "$p_sha" "$skip_sha256" "$REAL_USER" "$allow_remote_sha256" "true"
+            combined_sha_input+="${p_sha:-$(rvdk_sha256_file "$p_path")} ${p_name}"$'\n'
+        done <<< "$manifest_parts"
+
+        local parts_fingerprint=""
+        parts_fingerprint="$(printf '%s' "$combined_sha_input" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+        local mp_stage_dir="${cache_dir}/${board_tag}-${medium}-stage"
+        local mp_stage_stamp="${cache_dir}/${board_tag}-${medium}-stage.rvdk-stage.sha256"
+        _rvdk_flash_extract_7z_to_stage "$first_part_path" "$mp_stage_dir" "$mp_stage_stamp" "$default_img" "$parts_fingerprint" "$extracted_md5" "$skip_sha256" "$REAL_USER" "$os_type"
+        image_path="$_RVDK_FLASH_STAGED_IMG"
         if [[ -n "$cli_sha256" ]]; then
             _rvdk_flash_verify_sha256 "$image_path" "" "" "$cli_sha256" "$skip_sha256" "$REAL_USER" "$allow_remote_sha256" "false"
         fi
@@ -2139,6 +3060,18 @@ PY
     img_size_bytes="$(wc -c < "$image_path" | tr -dc '0-9')"
     if (( img_size_bytes < min_image_bytes )); then
         log_fatal "Safety Interlock: ${image_path} is only ${img_size_bytes} bytes (< ${min_image_mib} MiB). Refusing to write!"
+    fi
+    case "$image_path" in
+        *.zst|*.xz|*.bz2|*.gz) ;;
+        *)
+            if (( disk_bytes > 0 && img_size_bytes > disk_bytes )); then
+                log_fatal "Safety Interlock: ${image_path} (${img_size_bytes} bytes) exceeds target ${block_dev} capacity (${disk_bytes} bytes). Use a larger drive!"
+            fi
+            ;;
+    esac
+
+    if [[ "$gpt_fixup" == "true" ]]; then
+        _rvdk_flash_verify_gpt_image "$image_path"
     fi
 
     if [[ "$skip_confirm" != "true" ]]; then
@@ -2308,6 +3241,11 @@ PY
         log_info "Flushing write buffers (sync)..."
         sync
 
+        if [[ "$gpt_fixup" == "true" ]]; then
+            _rvdk_flash_fixup_gpt_backup "$os_type" "$block_dev" "$raw_dev" "$disk_bytes"
+            sync
+        fi
+
         _rvdk_flash_postprocess_raw \
             "$os_type" \
             "$block_dev" \
@@ -2315,11 +3253,13 @@ PY
             "$effective_root_label" \
             "$regen_root_uuid" \
             "$emmc_uboot_boot0" \
-            "$board_arch"
+            "$board_arch" \
+            "$resolved_ssh_key" \
+            "$cli_ssh_user"
 
         if [[ "$os_type" == "Darwin" ]]; then
             diskutil eject "$block_dev"
-        elif [[ "$(basename "$block_dev")" != mmcblk* ]]; then
+        elif [[ "$(basename "$block_dev")" != mmcblk* && "$(basename "$block_dev")" != nvme* ]]; then
             _rvdk_run_priv eject "$block_dev" 2>/dev/null || true
         fi
     else
