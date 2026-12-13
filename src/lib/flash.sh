@@ -1217,8 +1217,14 @@ if hint:
             chosen = e
             break
     if chosen is None:
-        sys.stderr.write(f"Requested --ssh-user '{hint}' not found in target /etc/passwd.\n")
-        sys.exit(2)
+        # On cloud-init images, the default non-root user (e.g. 'ubuntu') is created on first boot.
+        for e in entries:
+            if e[0] == "root" and e[1] == 0:
+                chosen = e
+                break
+        if chosen is None:
+            sys.stderr.write(f"Requested --ssh-user '{hint}' not found in target /etc/passwd.\n")
+            sys.exit(2)
 else:
     for e in entries:
         if e[0] == "ubuntu" and e[1] >= 1000 and e[3].startswith("/home/"):
@@ -1259,13 +1265,15 @@ PY
     old_umask="$(umask)"
     umask 077
 
-    local tmp_ak tmp_shadow_in tmp_shadow tmp_sshd tmp_cmds
+    local tmp_ak tmp_shadow_in tmp_shadow tmp_sshd tmp_cloud tmp_dropin tmp_cmds
     tmp_ak="$(mktemp "/tmp/rvdk_ak.XXXXXX")"
     tmp_shadow_in="$(mktemp "/tmp/rvdk_shadow_in.XXXXXX")"
     tmp_shadow="$(mktemp "/tmp/rvdk_shadow.XXXXXX")"
     tmp_sshd="$(mktemp "/tmp/rvdk_sshd.XXXXXX")"
+    tmp_cloud="$(mktemp "/tmp/rvdk_cloud_ssh.XXXXXX")"
+    tmp_dropin="$(mktemp "/tmp/rvdk_ci_dropin.XXXXXX")"
     tmp_cmds="$(mktemp "/tmp/rvdk_ssh_dbg.XXXXXX")"
-    _RVDK_TMPFILES+=("$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cmds")
+    _RVDK_TMPFILES+=("$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cloud" "$tmp_dropin" "$tmp_cmds")
     umask "$old_umask"
 
     local ak_path="${target_home}/.ssh/authorized_keys"
@@ -1312,12 +1320,14 @@ with open(sys.argv[2], "w", encoding="utf-8") as out:
     out.write("\n".join(merged) + "\n")
 PY
     then
-        rm -f "$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cmds"
+        rm -f "$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cloud" "$tmp_dropin" "$tmp_cmds"
         if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
             _rvdk_untrack_tmpfile "$tmp_ak"
             _rvdk_untrack_tmpfile "$tmp_shadow_in"
             _rvdk_untrack_tmpfile "$tmp_shadow"
             _rvdk_untrack_tmpfile "$tmp_sshd"
+            _rvdk_untrack_tmpfile "$tmp_cloud"
+            _rvdk_untrack_tmpfile "$tmp_dropin"
             _rvdk_untrack_tmpfile "$tmp_cmds"
         fi
         log_warn "Failed to build authorized_keys payload from ${ssh_key_file}."
@@ -1436,15 +1446,112 @@ EOF
         actions+=("sshd-keyonly")
     fi
 
+    # Cloud-init images (e.g., Ubuntu 24.04 with CIDATA NoCloud seed) create the default
+    # non-root user (such as 'ubuntu') on first boot and may set `chpasswd: { expire: True }`.
+    # Drop /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg so cloud-init injects the SSH key into its
+    # default user, plus a self-cleaning cloud-init.service.d ExecStartPost drop-in to clear
+    # forced password expiry immediately after cloud-init's init stage completes.
+    local stat_cloud_d=""
+    stat_cloud_d="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/cloud/cloud.cfg.d" "$root_slice" 2>/dev/null || true)"
+    if grep -q "Type: directory" <<< "$stat_cloud_d"; then
+        local cloud_cfg_raw="" cloud_default_user="ubuntu"
+        cloud_cfg_raw="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "cat /etc/cloud/cloud.cfg" "$root_slice" 2>/dev/null || true)"
+        if [[ -n "$cloud_cfg_raw" ]]; then
+            local parsed_cdu=""
+            parsed_cdu="$(RVDK_CLOUD_CFG="$cloud_cfg_raw" python3 - <<'PY'
+import os, re
+txt = os.environ.get("RVDK_CLOUD_CFG", "")
+m = re.search(r"default_user:\s*\n(?:\s+#.*\n)*\s+name:\s*([a-z_][a-z0-9_-]{0,31})\b", txt)
+if m:
+    print(m.group(1))
+PY
+)"
+            [[ -n "$parsed_cdu" ]] && cloud_default_user="$parsed_cdu"
+        fi
+        if [[ -n "$ssh_user_hint" && "$ssh_user_hint" != "root" ]]; then
+            cloud_default_user="$ssh_user_hint"
+        fi
+
+        python3 - "$ssh_key_file" "$tmp_cloud" "$ssh_user_hint" <<'PY'
+import json, re, sys
+
+key_re = re.compile(
+    r"^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+[A-Za-z0-9+/=]{20,}(?:\s+.*)?$"
+)
+keys = []
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        line = raw.strip()
+        if line and not line.startswith("#") and key_re.match(line):
+            keys.append(line)
+
+lines = [
+    "#cloud-config",
+    "# Provisioned offline by RVDK flasher (--ssh-key)",
+    "ssh_authorized_keys:",
+]
+for k in keys:
+    lines.append(f"  - {json.dumps(k)}")
+lines.extend([
+    "chpasswd:",
+    "  expire: false",
+])
+if sys.argv[3].strip() == "root":
+    lines.append("disable_root: false")
+
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.write("\n".join(lines) + "\n")
+PY
+        cat <<EOF >> "$tmp_cmds"
+rm /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg
+write ${tmp_cloud} /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg
+sif /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg uid 0
+sif /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg gid 0
+sif /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg mode 0100644
+EOF
+        actions+=("cloud-init-ssh")
+
+        local stat_sysd=""
+        stat_sysd="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/systemd/system" "$root_slice" 2>/dev/null || true)"
+        if grep -q "Type: directory" <<< "$stat_sysd"; then
+            local stat_ci_d=""
+            stat_ci_d="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/systemd/system/cloud-init.service.d" "$root_slice" 2>/dev/null || true)"
+            if ! grep -q "Type: directory" <<< "$stat_ci_d"; then
+                cat <<EOF >> "$tmp_cmds"
+mkdir /etc/systemd/system/cloud-init.service.d
+sif /etc/systemd/system/cloud-init.service.d uid 0
+sif /etc/systemd/system/cloud-init.service.d gid 0
+sif /etc/systemd/system/cloud-init.service.d mode 040755
+EOF
+            fi
+            cat <<EOF > "$tmp_dropin"
+# Provisioned offline by RVDK flasher (--ssh-key)
+# Clears CIDATA chpasswd forced-expiry right after cloud-init init stage and self-cleans.
+[Service]
+ExecStartPost=-/bin/sh -c 'd=\$(( \$(date -u +%s) / 86400 )); [ "\$d" -lt 20000 ] && d=20500; id "${cloud_default_user}" >/dev/null 2>&1 && chage -d "\$d" "${cloud_default_user}" 2>/dev/null || true; rm -f /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf'
+EOF
+            cat <<EOF >> "$tmp_cmds"
+rm /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf
+write ${tmp_dropin} /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf
+sif /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf uid 0
+sif /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf gid 0
+sif /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf mode 0100644
+EOF
+            actions+=("cloud-init-unexpire")
+        fi
+    fi
+
     local dbg_rc=0
     _rvdk_dev_priv "$root_slice" "$debugfs_bin" -w -f "$tmp_cmds" "$root_slice" >/dev/null 2>&1 || dbg_rc=$?
 
-    rm -f "$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cmds"
+    rm -f "$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cloud" "$tmp_dropin" "$tmp_cmds"
     if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
         _rvdk_untrack_tmpfile "$tmp_ak"
         _rvdk_untrack_tmpfile "$tmp_shadow_in"
         _rvdk_untrack_tmpfile "$tmp_shadow"
         _rvdk_untrack_tmpfile "$tmp_sshd"
+        _rvdk_untrack_tmpfile "$tmp_cloud"
+        _rvdk_untrack_tmpfile "$tmp_dropin"
         _rvdk_untrack_tmpfile "$tmp_cmds"
     fi
 

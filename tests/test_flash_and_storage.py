@@ -4293,3 +4293,91 @@ exec "$@"
         # 4. Filesystem integrity check passes cleanly
         ck = subprocess.run([e2fsck_bin, "-fn", str(ext4_img)], capture_output=True, text=True, check=False)
         assert ck.returncode == 0, ck.stdout + ck.stderr
+
+    def test_seed_ext4_ssh_access_cloud_init_unbooted_titan_image_layout(self, tmp_path: Path) -> None:
+        e2fs_dirs = [
+            Path("/opt/homebrew/opt/e2fsprogs/sbin"),
+            Path("/usr/local/opt/e2fsprogs/sbin"),
+            Path("/sbin"),
+            Path("/usr/sbin"),
+        ]
+        mke2fs_bin = debugfs_bin = e2fsck_bin = None
+        for d in e2fs_dirs:
+            if (d / "mke2fs").is_file() and (d / "debugfs").is_file() and (d / "e2fsck").is_file():
+                mke2fs_bin = str(d / "mke2fs")
+                debugfs_bin = str(d / "debugfs")
+                e2fsck_bin = str(d / "e2fsck")
+                break
+        if not (mke2fs_bin and debugfs_bin and e2fsck_bin):
+            pytest.skip("e2fsprogs (mke2fs/debugfs/e2fsck) not installed on host")
+
+        ext4_img = tmp_path / "titan_unbooted.ext4"
+        ext4_img.write_bytes(b"\x00" * (8 * 1024 * 1024))
+        subprocess.run([mke2fs_bin, "-t", "ext4", "-q", "-F", str(ext4_img)], check=True)
+
+        # Unbooted Titan Ubuntu 24.04 image: only root in /etc/passwd, ubuntu created by cloud-init
+        passwd_src = tmp_path / "passwd"
+        passwd_src.write_text("root:x:0:0:root:/root:/bin/bash\n", encoding="utf-8")
+        shadow_src = tmp_path / "shadow"
+        shadow_src.write_text("root:*:20609:0:99999:7:::\n", encoding="utf-8")
+        cloud_cfg_src = tmp_path / "cloud.cfg"
+        cloud_cfg_src.write_text(
+            "system_info:\n  distro: ubuntu\n  default_user:\n    name: ubuntu\n",
+            encoding="utf-8",
+        )
+        init_cmds = tmp_path / "init_cmds"
+        init_cmds.write_text(
+            f"mkdir /etc\n"
+            f"mkdir /etc/ssh\n"
+            f"mkdir /etc/ssh/sshd_config.d\n"
+            f"mkdir /etc/cloud\n"
+            f"mkdir /etc/cloud/cloud.cfg.d\n"
+            f"mkdir /etc/systemd\n"
+            f"mkdir /etc/systemd/system\n"
+            f"mkdir /root\n"
+            f"write {passwd_src} /etc/passwd\n"
+            f"write {shadow_src} /etc/shadow\n"
+            f"write {cloud_cfg_src} /etc/cloud/cloud.cfg\n",
+            encoding="utf-8",
+        )
+        subprocess.run([debugfs_bin, "-w", "-f", str(init_cmds), str(ext4_img)], check=True)
+
+        pub_key_line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyPayloadForRvdkFlasher1234567890 tester@host"
+        pub_key_file = tmp_path / "id_ed25519.pub"
+        pub_key_file.write_text(pub_key_line + "\n", encoding="utf-8")
+
+        run = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_seed_ext4_ssh_access "{debugfs_bin}" "{ext4_img}" "{pub_key_file}" ""'
+        )
+        assert run.returncode == 0, run.stderr
+        assert "cloud-init-ssh" in run.stdout
+        assert "cloud-init-unexpire" in run.stdout
+
+        def dbg_cat(remote_path: str) -> str:
+            return subprocess.run(
+                [debugfs_bin, "-R", f"cat {remote_path}", str(ext4_img)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+
+        # 1. cloud-init config injects key into default user (ubuntu)
+        ci_cfg = dbg_cat("/etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg")
+        assert "#cloud-config" in ci_cfg
+        assert pub_key_line in ci_cfg
+        assert "expire: false" in ci_cfg
+
+        # 2. systemd drop-in clears CIDATA chpasswd forced-expiry right after cloud-init.service
+        dropin = dbg_cat("/etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf")
+        assert "ExecStartPost=" in dropin
+        assert 'chage -d "$d" "ubuntu"' in dropin
+        assert "rm -f /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf" in dropin
+
+        # 3. root authorized_keys + key-only sshd drop-in also present
+        assert dbg_cat("/root/.ssh/authorized_keys").strip() == pub_key_line
+        assert "PasswordAuthentication no" in dbg_cat("/etc/ssh/sshd_config.d/00-rvdk-flash-keyonly.conf")
+
+        # 4. Filesystem passes e2fsck -fn cleanly
+        ck = subprocess.run([e2fsck_bin, "-fn", str(ext4_img)], capture_output=True, text=True, check=False)
+        assert ck.returncode == 0, ck.stdout + ck.stderr
