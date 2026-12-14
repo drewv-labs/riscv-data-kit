@@ -10,6 +10,7 @@
 #   sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|uninstall] [--deeptune] [--tune data|ai|iot] [--stage-dir <dir>] [--no-apt-update] [--with-tailscale] [--noprogbar]
 #   rvdk branch
 #   rvdk kit [status|--refresh|--env]
+#   sudo rvdk cpugov [eco|perf|status] [--persist|--ephemeral]
 #   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
 #   sudo rvdk quirk <name|list> [off|on|toggle|status]
 #   rvdk flash <board> <medium> <disk_or_flags...>
@@ -74,6 +75,11 @@ if [[ $# -gt 0 ]]; then
                         status|--status|--json|--dry-run) NEED_ROOT="false" ;;
                     esac
                 done
+                ;;
+            cpugov)
+                case "${2:-status}" in
+                    status|--status|--json|-h|--help|help) NEED_ROOT="false" ;;
+                esac
                 ;;
             quirk|quirks)
                 case "${2:-list}" in
@@ -342,6 +348,7 @@ Usage:
   rvdk branch
   rvdk kit [status|--refresh|--env]
   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
+  sudo rvdk cpugov [eco|perf|status] [--persist|--ephemeral] [--json]
   sudo rvdk quirk <name|list> [toggle|off|on|status] [--ephemeral|--persist]
   rvdk flash <board> <medium> <disk_or_flags...>
   rvdk flash list
@@ -356,6 +363,7 @@ Core Commands:
                            Tunes: `data` (default) | `ai` | `iot`, or `rvdk deeptune status`
   kit [status|--refresh]   Inspect or refresh cached hardware/OS Kit (`/etc/rvdk/kit.env`)
   storage <subcmd> [...]   Live LVM capacity manager (`status`, `grow`, `shrink`, `autotune`)
+  cpugov <eco|perf|status> Toggle CPU frequency governor (`eco`=powersave, `perf`=performance, `status`)
   quirk <name|list> [...]  Toggle board-specific hardware quirks (`boards/<board>/quirks/`)
   flash <board> <medium>   Flash removable media on macOS/Linux (e.g. `rvdk flash p550 usb 4`, `rvdk flash p4 sd 4`)
   ssh-install [dir] <dst>  Push local RVDK checkout/engine over SSH & install CLI on target node
@@ -573,6 +581,15 @@ if [[ "${1:-}" == "storage" ]]; then
     STORAGE_SCRIPT="${SRC_ROOT}/utils/storage.sh"
     [[ ! -f "$STORAGE_SCRIPT" ]] && log_fatal "Storage utility script not found: ${STORAGE_SCRIPT}"
     exec bash "$STORAGE_SCRIPT" "$@"
+fi
+
+# 2.3b `rvdk cpugov [eco|perf|status]`
+if [[ "${1:-}" == "cpugov" ]]; then
+    _escalate_root_if_needed
+    shift
+    CPUGOV_SCRIPT="${SRC_ROOT}/utils/cpugov.sh"
+    [[ ! -f "$CPUGOV_SCRIPT" ]] && log_fatal "CPU governor utility script not found: ${CPUGOV_SCRIPT}"
+    exec bash "$CPUGOV_SCRIPT" "$@"
 fi
 
 # 2.4 `rvdk quirk <name|list> [args...]`

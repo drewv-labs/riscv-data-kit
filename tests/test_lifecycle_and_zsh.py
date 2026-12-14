@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -1015,6 +1016,7 @@ class TestZshEntrypoints:
             ["src/utils/uninstall.sh", "--dry-run"],
             ["src/utils/storage.sh", "--help"],
             ["src/utils/purge-user.sh", "--help"],
+            ["src/utils/cpugov.sh", "--help"],
         ],
     )
     def test_zsh_reexecs_file_entrypoint_and_exits_zero(self, zsh_bin: str, argv: list[str]) -> None:
@@ -1035,6 +1037,7 @@ class TestZshEntrypoints:
             "src/utils/storage.sh",
             "src/utils/uninstall.sh",
             "src/utils/purge-user.sh",
+            "src/utils/cpugov.sh",
         ],
     )
     def test_zsh_stdin_pipe_fails_fast_with_bash_instruction(
@@ -1138,3 +1141,183 @@ class TestBranchSubcommand:
         )
         assert proc_bad.returncode != 0
         assert "Unknown argument" in proc_bad.stderr
+
+
+class TestCpuGovSubcommand:
+    @staticmethod
+    def _make_fake_sysfs(
+        root: Path,
+        cpu_ids: list[int],
+        initial_gov: str = "performance",
+        available: str = "conservative ondemand userspace powersave performance schedutil",
+    ) -> Path:
+        sysfs = root / "sys"
+        for cid in cpu_ids:
+            cdir = sysfs / "devices" / "system" / "cpu" / f"cpu{cid}" / "cpufreq"
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "scaling_governor").write_text(f"{initial_gov}\n", encoding="utf-8")
+            (cdir / "scaling_available_governors").write_text(f"{available}\n", encoding="utf-8")
+            (cdir / "scaling_cur_freq").write_text("1500000\n", encoding="utf-8")
+            (cdir / "scaling_min_freq").write_text("375000\n", encoding="utf-8")
+            (cdir / "scaling_max_freq").write_text("1500000\n", encoding="utf-8")
+        return sysfs
+
+    def test_eco_and_perf_toggle_idempotent_with_systemd_and_cpufrequtils(self, tmp_path: Path) -> None:
+        sysfs = self._make_fake_sysfs(tmp_path, [0, 1, 2, 3], initial_gov="performance")
+        etc = tmp_path / "etc"
+        (etc / "systemd" / "system").mkdir(parents=True)
+        (etc / "default").mkdir(parents=True)
+        (etc / "default" / "cpufrequtils").write_text('ENABLE="true"\nGOVERNOR="performance"\n', encoding="utf-8")
+
+        def _run_cpugov(*args: str) -> subprocess.CompletedProcess[str]:
+            quoted_args = " ".join(shlex.quote(a) for a in args)
+            script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/utils/cpugov.sh"
+rvdk_require_root() {{ :; }}
+export RVDK_CPUGOV_OS_OVERRIDE="Linux"
+export RVDK_CPUGOV_SYSFS_ROOT="{sysfs}"
+export RVDK_CPUGOV_ETC_ROOT="{etc}"
+main {quoted_args}
+"""
+            return _run_bash(script)
+
+        # 1. Switch to eco (powersave)
+        res_eco = _run_cpugov("eco")
+        assert res_eco.returncode == 0, res_eco.stderr
+        assert "[OK]" in res_eco.stdout
+        assert "powersave" in res_eco.stdout
+        for cid in range(4):
+            gov = (sysfs / "devices/system/cpu" / f"cpu{cid}" / "cpufreq/scaling_governor").read_text(encoding="utf-8").strip()
+            assert gov == "powersave"
+        unit = etc / "systemd/system/rvdk-cpugov.service"
+        assert unit.is_file()
+        assert '"powersave"' in unit.read_text(encoding="utf-8")
+        assert 'GOVERNOR="powersave"' in (etc / "default/cpufrequtils").read_text(encoding="utf-8")
+
+        # 2. Idempotent Pass-2 on eco -> [SKIP]
+        res_eco_2 = _run_cpugov("eco")
+        assert res_eco_2.returncode == 0, res_eco_2.stderr
+        assert "[SKIP]" in res_eco_2.stdout
+
+        # 3. Switch back to perf (performance)
+        res_perf = _run_cpugov("perf")
+        assert res_perf.returncode == 0, res_perf.stderr
+        assert "[OK]" in res_perf.stdout
+        assert "performance" in res_perf.stdout
+        for cid in range(4):
+            gov = (sysfs / "devices/system/cpu" / f"cpu{cid}" / "cpufreq/scaling_governor").read_text(encoding="utf-8").strip()
+            assert gov == "performance"
+        assert '"performance"' in unit.read_text(encoding="utf-8")
+        assert 'GOVERNOR="performance"' in (etc / "default/cpufrequtils").read_text(encoding="utf-8")
+
+        # 4. Idempotent Pass-2 on perf -> [SKIP]
+        res_perf_2 = _run_cpugov("perf")
+        assert res_perf_2.returncode == 0, res_perf_2.stderr
+        assert "[SKIP]" in res_perf_2.stdout
+
+    def test_ephemeral_mode_and_openwrt_procd_persistence(self, tmp_path: Path) -> None:
+        sysfs = self._make_fake_sysfs(tmp_path, [0, 1], initial_gov="performance")
+        etc = tmp_path / "etc"
+        etc.mkdir()
+        (etc / "rc.common").write_text("#!/bin/sh\n", encoding="utf-8")
+
+        def _run_cpugov(*args: str) -> subprocess.CompletedProcess[str]:
+            quoted_args = " ".join(shlex.quote(a) for a in args)
+            script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/utils/cpugov.sh"
+rvdk_require_root() {{ :; }}
+export RVDK_CPUGOV_OS_OVERRIDE="Linux"
+export RVDK_CPUGOV_SYSFS_ROOT="{sysfs}"
+export RVDK_CPUGOV_ETC_ROOT="{etc}"
+main {quoted_args}
+"""
+            return _run_bash(script)
+
+        # Ephemeral eco does NOT write OpenWrt init script
+        res_eph = _run_cpugov("eco", "--ephemeral")
+        assert res_eph.returncode == 0, res_eph.stderr
+        assert "[ephemeral]" in res_eph.stdout
+        assert not (etc / "init.d" / "rvdk-cpugov").exists()
+        assert (sysfs / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "powersave"
+
+        # Persistent perf creates executable OpenWrt procd init script
+        res_procd = _run_cpugov("perf")
+        assert res_procd.returncode == 0, res_procd.stderr
+        procd_file = etc / "init.d" / "rvdk-cpugov"
+        assert procd_file.is_file()
+        assert "START=96" in procd_file.read_text(encoding="utf-8")
+        assert '"performance"' in procd_file.read_text(encoding="utf-8")
+
+    def test_status_unprivileged_via_bootstrap_and_fail_fast_guards(self, tmp_path: Path) -> None:
+        import json
+
+        sysfs = self._make_fake_sysfs(tmp_path, [0, 2, 10], initial_gov="powersave")
+        etc = tmp_path / "etc"
+        etc.mkdir()
+        env = dict(os.environ)
+        env["RVDK_CPUGOV_OS_OVERRIDE"] = "Linux"
+        env["RVDK_CPUGOV_SYSFS_ROOT"] = str(sysfs)
+        env["RVDK_CPUGOV_ETC_ROOT"] = str(etc)
+
+        # 1. Unprivileged `rvdk cpugov status --json` via bootstrap.sh
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "cpugov", "status", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        payload = json.loads(proc.stdout)
+        assert payload["schema_version"] == 1
+        assert payload["available"] is True
+        assert payload["mode"] == "eco"
+        assert payload["governor"] == "powersave"
+        assert payload["cpu_count"] == 3
+        assert [c["cpu"] for c in payload["cpus"]] == ["cpu0", "cpu2", "cpu10"]
+
+        # 2. Fail fast if kernel does not expose requested governor
+        sysfs_limited = self._make_fake_sysfs(
+            tmp_path / "limited", [0], initial_gov="performance", available="performance schedutil"
+        )
+        script_fail = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/utils/cpugov.sh"
+rvdk_require_root() {{ :; }}
+export RVDK_CPUGOV_OS_OVERRIDE="Linux"
+export RVDK_CPUGOV_SYSFS_ROOT="{sysfs_limited}"
+export RVDK_CPUGOV_ETC_ROOT="{etc}"
+main eco
+"""
+        res_fail = _run_bash(script_fail)
+        assert res_fail.returncode != 0
+        assert "does not expose 'powersave'" in res_fail.stderr
+        assert (sysfs_limited / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "performance"
+
+        # 3. Missing cpufreq sysfs -> status --json returns available:false, apply fails fast
+        empty_sysfs = tmp_path / "empty_sys"
+        empty_sysfs.mkdir()
+        env["RVDK_CPUGOV_SYSFS_ROOT"] = str(empty_sysfs)
+        proc_empty = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "cpugov", "status", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_empty.returncode == 0, proc_empty.stderr
+        assert json.loads(proc_empty.stdout)["available"] is False
+
+        # 4. Non-Linux OS override fails fast
+        env["RVDK_CPUGOV_OS_OVERRIDE"] = "Darwin"
+        proc_mac = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "cpugov", "status"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_mac.returncode != 0
+        assert "requires a Linux target node" in proc_mac.stderr

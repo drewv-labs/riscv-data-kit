@@ -760,6 +760,7 @@ main() {
                 eic7700x-irq-affinity.service \
                 spacemit-k1-irq-affinity.service \
                 rvdk-p550-hdmi-off.service \
+                rvdk-cpugov.service \
                 eic7700x-cpufreq-performance.service \
                 eic7700x-cpufreq-iot.service \
                 jh7110-cpufreq-performance.service \
@@ -789,6 +790,7 @@ main() {
             for init_script in \
                 /etc/init.d/rvdk-thp-tune \
                 /etc/init.d/rvdk-net-guard \
+                /etc/init.d/rvdk-cpugov \
                 /etc/init.d/cve-2026-98432-guard \
                 /etc/init.d/eic7700x-cpufreq \
                 /etc/init.d/jh7110-cpufreq \
