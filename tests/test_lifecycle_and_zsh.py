@@ -1051,3 +1051,90 @@ class TestZshEntrypoints:
         )
         assert proc.returncode == 1
         assert "curl ... | sudo bash" in proc.stderr
+
+
+class TestBranchSubcommand:
+    def test_branch_prints_short_git_hash_unprivileged(self) -> None:
+        expected = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "branch"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout == f"{expected}\n"
+        assert proc.stderr == ""
+
+    def test_branch_resolves_symlinked_cli_and_version_file_fallbacks(self, tmp_path: Path) -> None:
+        # 1. Symlinked CLI pointing to real git engine
+        cli_link = tmp_path / "rvdk"
+        cli_link.symlink_to(REPO_ROOT / "bootstrap.sh")
+        expected = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        proc = subprocess.run(
+            [str(cli_link), "branch"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout == f"{expected}\n"
+
+        # 2. Non-git staged engine with .rvdk-version via RVDK_ENGINE_DIR
+        staged = tmp_path / "staged-engine"
+        staged.mkdir()
+        (staged / ".rvdk-version").write_text("deadbee\n", encoding="utf-8")
+        env = dict(os.environ)
+        env["RVDK_ENGINE_DIR"] = str(staged)
+        proc_ver = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "branch"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_ver.returncode == 0, proc_ver.stderr
+        assert proc_ver.stdout == "deadbee\n"
+
+        # 3. Missing .git and .rvdk-version falls back to unknown
+        empty_dir = tmp_path / "empty-engine"
+        empty_dir.mkdir()
+        env["RVDK_ENGINE_DIR"] = str(empty_dir)
+        proc_unk = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "branch"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_unk.returncode == 0, proc_unk.stderr
+        assert proc_unk.stdout == "unknown\n"
+
+    def test_branch_help_and_unknown_argument(self) -> None:
+        proc_help = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "branch", "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_help.returncode == 0, proc_help.stderr
+        assert "rvdk branch" in proc_help.stdout
+
+        proc_bad = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "branch", "--bogus"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode != 0
+        assert "Unknown argument" in proc_bad.stderr

@@ -541,6 +541,7 @@ if [[ "$QUIET_MODE" == "false" ]]; then
 
  Usage:
    sudo rvdk                      # Run full Day-0 (OS + Silicon BSP) bootstrap
+   rvdk branch                    # Print short git commit hash of active RVDK engine
    rvdk kit                       # Inspect resolved Board/SoC/OS Kit cache
    sudo rvdk deeptune             # Multi-layer DeepTune (--tune data|ai|iot)
    sudo rvdk storage [status|...] # Live LVM elastic manager (grow, shrink, autotune)

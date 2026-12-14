@@ -114,6 +114,7 @@ Or install the `rvdk` CLI first and invoke only the specific primitives you need
 ```bash
 curl -fsSL https://rvdk.drewv-labs.dev/install-cli.sh | sudo bash
 
+rvdk branch                                              # Print short git commit hash of the active RVDK engine
 rvdk kit                                                 # Inspect resolved Board/SoC/OS Kit & DeepTune chain
 sudo rvdk os --user rvadmin --hostname rv-vf2 --nopasswd # OS normalization only
 sudo rvdk bsp                                            # Silicon BSP & PMU unlock only

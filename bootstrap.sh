@@ -8,6 +8,7 @@
 #
 # Usage (Local CLI after install-cli.sh or bootstrap.sh):
 #   sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|uninstall] [--deeptune] [--tune data|ai|iot] [--stage-dir <dir>] [--no-apt-update] [--with-tailscale] [--noprogbar]
+#   rvdk branch
 #   rvdk kit [status|--refresh|--env]
 #   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
 #   sudo rvdk quirk <name|list> [off|on|toggle|status]
@@ -56,7 +57,7 @@ if [[ $# -gt 0 ]]; then
     done
     if [[ "$NEED_ROOT" == "true" ]]; then
         case "$1" in
-            flash|ssh-install|boards/*/flash-*.sh|boards/*/flash-*)
+            branch|flash|ssh-install|boards/*/flash-*.sh|boards/*/flash-*)
                 NEED_ROOT="false"
                 ;;
             kit)
@@ -310,10 +311,35 @@ _rvdk_bootstrap_fetch_and_run() {
     return "$rc"
 }
 
+print_branch_hash() {
+    local engine_root=""
+    if [[ -n "${RVDK_ENGINE_DIR:-}" ]]; then
+        engine_root="$RVDK_ENGINE_DIR"
+    elif [[ -n "${CANDIDATE_ROOT:-}" ]]; then
+        engine_root="$CANDIDATE_ROOT"
+    else
+        engine_root="${ENGINE_DIR:-/usr/local/share/rvdk/engine}"
+    fi
+    local resolved_root="$engine_root"
+    if [[ -d "$engine_root" ]]; then
+        resolved_root="$(cd -P "$engine_root" 2>/dev/null && pwd -P || printf '%s' "$engine_root")"
+    fi
+    local commit_sha=""
+    if [[ -e "${resolved_root}/.git" ]] && command -v git >/dev/null 2>&1; then
+        commit_sha="$(git -c "safe.directory=${resolved_root}" -C "$resolved_root" rev-parse --short HEAD 2>/dev/null || true)"
+    fi
+    if [[ -z "$commit_sha" && -r "${resolved_root}/.rvdk-version" ]]; then
+        commit_sha="$(head -n 1 "${resolved_root}/.rvdk-version" 2>/dev/null | tr -d '\r\n' || true)"
+    fi
+    [[ -z "$commit_sha" ]] && commit_sha="unknown"
+    printf '%s\n' "$commit_sha"
+}
+
 print_cli_help() {
     cat <<'EOF'
 Usage:
   sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|uninstall] [flags]
+  rvdk branch
   rvdk kit [status|--refresh|--env]
   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
   sudo rvdk quirk <name|list> [toggle|off|on|status] [--ephemeral|--persist]
@@ -336,6 +362,7 @@ Core Commands:
   postgresql               Install or build PostgreSQL 18.7 io_uring (`postgresql/19-0-base` for PG 19 defaults)
   mods/<mod>               Converge storage/network/NPU mod (`nvme-4kn`, `btrfs-raid`, `mosquitto`, `ntfy`, `nfs-vault`, `tailscale`, `hailo`)
   utils/purge-user.sh      Migrate state & purge factory default user account
+  branch                   Print the short git commit hash of the active RVDK engine
   update                   Pull latest RVDK engine from GitHub
   uninstall [--purge]      Remove RVDK CLI, engine & caches (`--purge` wipes /etc/rvdk & tuning drop-ins)
 
@@ -368,6 +395,21 @@ EOF
 
 if [[ $# -gt 0 ]] && [[ "$1" == "help" || "$1" == "-h" || "$1" == "--help" ]]; then
     print_cli_help
+    exit 0
+fi
+
+if [[ "${1:-}" == "branch" ]]; then
+    if [[ "${2:-}" == "-h" || "${2:-}" == "--help" || "${2:-}" == "help" ]]; then
+        cat <<'EOF'
+Usage:
+  rvdk branch    Print the short git commit hash of the active RVDK engine
+EOF
+        exit 0
+    fi
+    if [[ $# -gt 1 ]]; then
+        log_fatal "Unknown argument for 'rvdk branch': $2 (try 'rvdk branch --help')"
+    fi
+    print_branch_hash
     exit 0
 fi
 
