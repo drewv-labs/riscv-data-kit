@@ -1132,3 +1132,60 @@ exit 0
         assert "Aborted by user." not in out_tty_yes
         assert "not a TTY" not in out_tty_yes
         assert apt_log.exists()
+
+    def test_skip_if_os_disk_gracefully_skips_but_force_wipe_still_blocks(
+        self, tmp_path: Path
+    ) -> None:
+        raw_text = NVME_4KN_FORGE.read_text(encoding="utf-8")
+        patched = (
+            raw_text.replace('rvdk_require_root "${BASH_SOURCE[0]:-}" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}', ":")
+            .replace('[[ ! -b "$NVME_DEV" ]]', '[[ ! -e "$NVME_DEV" ]]')
+            .replace("if rvdk_device_backs_os_or_swap \"$NVME_DEV\"; then", "if true; then", 1)
+        )
+        script_path = tmp_path / "nvme_4kn_os_disk_test.sh"
+        script_path.write_text(patched, encoding="utf-8")
+        script_path.chmod(0o755)
+
+        fake_nvme = tmp_path / "nvme0n1"
+        fake_nvme.write_text("", encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        apt_log = tmp_path / "apt.log"
+        _write_exe(bin_dir / "apt-get", f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{apt_log}"\nexit 1\n')
+
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "RVDK_ENV_FILE": str(tmp_path / "empty_config.env"),
+            "RVDK_NO_APT_UPDATE": "1",
+            "RVDK_NO_PROGBAR": "1",
+        }
+
+        # 1. Default invocation MUST still fail closed on an OS-backed disk
+        proc_default = _run_bash(
+            f'bash "{script_path}" --device "{fake_nvme}"',
+            env=env,
+        )
+        assert proc_default.returncode != 0
+        assert "Safety Interlock:" in proc_default.stderr
+        assert "backs a critical OS filesystem or active SWAP" in proc_default.stderr
+        assert not apt_log.exists()
+
+        # 2. --skip-if-os-disk and --if-dedicated exit 0 with [SKIP] and zero side effects
+        for flag in ("--skip-if-os-disk", "--if-dedicated"):
+            proc_skip = _run_bash(
+                f'bash "{script_path}" --device "{fake_nvme}" {flag}',
+                env=env,
+            )
+            assert proc_skip.returncode == 0, proc_skip.stderr
+            assert "[SKIP]" in proc_skip.stdout
+            assert "single-drive NVMe boot" in proc_skip.stdout
+            assert not apt_log.exists()
+
+        # 3. --force-wipe combined with --skip-if-os-disk MUST STILL fail closed
+        proc_force = _run_bash(
+            f'bash "{script_path}" --device "{fake_nvme}" --skip-if-os-disk --force-wipe --yes',
+            env=env,
+        )
+        assert proc_force.returncode != 0
+        assert "Safety Interlock:" in proc_force.stderr
+        assert not apt_log.exists()

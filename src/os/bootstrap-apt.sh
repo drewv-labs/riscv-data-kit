@@ -882,7 +882,14 @@ if [[ "$FIX_LOCALE" == "true" ]]; then
         fi
         locale-gen en_US.UTF-8
         update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 2>/dev/null || true
-        export LANG="en_US.UTF-8" LC_ALL="en_US.UTF-8"
+        _gen_locales="$(locale -a 2>/dev/null || true)"
+        if grep -qx 'en_US\.UTF-8' <<< "$_gen_locales"; then
+            export LANG="en_US.UTF-8" LC_ALL="en_US.UTF-8"
+        elif grep -qx 'en_US\.utf8' <<< "$_gen_locales"; then
+            export LANG="en_US.utf8" LC_ALL="en_US.utf8"
+        elif grep -qiE '^C\.utf-?8$' <<< "$_gen_locales"; then
+            export LANG="C.UTF-8" LC_ALL="C.UTF-8"
+        fi
         log_ok "Configured en_US.UTF-8 locale"
     fi
 fi

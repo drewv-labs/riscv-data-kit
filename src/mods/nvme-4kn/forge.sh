@@ -107,6 +107,7 @@ Options:
   --primary-pct <pct>       Dual-LV primary allocation (default: 45%VG)
   --secondary-pct <pct>     Dual-LV secondary allocation (default: 30%VG)
   --no-lvm                  Use raw GPT partition instead of LVM2
+  --skip-if-os-disk         Exit 0 with [SKIP] if --device backs /, /boot*, or SWAP (ignored with --force-wipe)
   --force-wipe              Permit wiping pre-existing non-OS filesystems on --device
   -y, --yes                 Confirm destructive --force-wipe non-interactively
   --no-apt-update           Skip redundant apt-get update calls
@@ -150,6 +151,7 @@ DUAL_SECONDARY_PCT="${DUAL_SECONDARY_PCT:-${DUAL_NFS_PCT:-30%VG}}"
 
 USE_LVM="${USE_LVM:-true}"
 FORCE_WIPE="${FORCE_WIPE_NVME:-false}"
+SKIP_IF_OS_DISK="false"
 SKIP_CONFIRM="false"
 
 _require_arg() {
@@ -176,6 +178,7 @@ while [[ $# -gt 0 ]]; do
         --primary-pct)                          _require_arg "$1" "${2:-}"; DUAL_PRIMARY_PCT="$2"; shift 2 ;;
         --secondary-pct|--nfs-pct)              _require_arg "$1" "${2:-}"; DUAL_SECONDARY_PCT="$2"; shift 2 ;;
         --no-lvm)                               USE_LVM="false"; shift ;;
+        --skip-if-os-disk|--if-dedicated)       SKIP_IF_OS_DISK="true"; shift ;;
         --force-wipe|--force-wipe-nvme)         FORCE_WIPE="true"; shift ;;
         -y|--yes)                               SKIP_CONFIRM="true"; shift ;;
         --no-apt-update|--skip-apt-update)      export RVDK_NO_APT_UPDATE="1"; shift ;;
@@ -288,6 +291,10 @@ esac
 NVME_DEV="$(readlink -f "$NVME_DEV")"
 [[ ! -b "$NVME_DEV" ]] && log_fatal "NVMe block device not found after canonicalization: ${NVME_DEV}"
 if rvdk_device_backs_os_or_swap "$NVME_DEV"; then
+    if [[ "$SKIP_IF_OS_DISK" == "true" && "$FORCE_WIPE" != "true" ]]; then
+        log_skip "${NVME_DEV} backs a critical OS filesystem or active SWAP (single-drive NVMe boot); skipping 4Kn LVM provisioning (--skip-if-os-disk)"
+        exit 0
+    fi
     log_fatal "Safety Interlock: ${NVME_DEV} backs a critical OS filesystem or active SWAP! Aborting."
 fi
 
