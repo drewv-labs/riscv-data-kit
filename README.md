@@ -172,7 +172,8 @@ rvdk flash purge-cached-images --target rv2              # Purge only cached ima
 rvdk flash rv2 sd 4                                      # Flash Orange Pi RV2 SD card (/dev/disk4 -> rvdk_sd_root + RTC floor)
 sudo rvdk flash rv2 emmc                                 # Bootstrap onboard RV2 eMMC from booted SD (boot0/U-Boot SPL + rvdk_emmc_root)
 rvdk flash titan usb 4 --ssh-key auto                    # Flash Milk-V Titan bootable USB-A Ubuntu 24.04 (key-only SSH, no passwd loop)
-rvdk flash titan nvme 4 --ssh-key auto                   # Flash Milk-V Titan NVMe Ubuntu 24.04 (multi-part 7z, 512e guard, GPT fixup, SSH pre-seed)
+sudo rvdk flash titan nvme /dev/nvme0n1 --allow-non-removable --ssh-key ~/.ssh/authorized_keys
+                                                         # Flash Milk-V Titan NVMe Ubuntu 24.04 (multi-part 7z, 512e guard, GPT fixup, SSH pre-seed)
 rvdk flash titan nvme 4 --dry-run                        # Verify NVMe interlocks & 512B LBA sector geometry without touching the drive
 rvdk flash vf2 sd 4                                      # Flash StarFive VisionFive 2 SD card (/dev/disk4)
 rvdk flash p550 usb 4                                    # Stage U-Boot ext4 recovery USB for HiFive Premier P550
