@@ -149,6 +149,18 @@ _rvdk_dev_priv() {
     fi
 }
 
+_rvdk_darwin_raw_dev() {
+    local dev="$1"
+    if [[ "$(uname -s)" == "Darwin" && "$dev" == /dev/disk* ]]; then
+        local raw="/dev/r${dev#/dev/}"
+        if [[ -c "$raw" ]]; then
+            printf '%s\n' "$raw"
+            return 0
+        fi
+    fi
+    printf '%s\n' "$dev"
+}
+
 _rvdk_darwin_unmount_disk() {
     local block_dev="$1"
     local quiet="${2:-false}"
@@ -1122,10 +1134,16 @@ EOF
 
     if [[ "$sb_changed" == "true" ]]; then
         if [[ -n "$e2fsck_bin" && -x "$e2fsck_bin" ]]; then
-            local fsck_rc=0
-            _rvdk_dev_priv "$root_slice" "$e2fsck_bin" -pf "$root_slice" >/dev/null 2>&1 || fsck_rc=$?
+            local e2fsck_dev="" fsck_rc=0
+            e2fsck_dev="$(_rvdk_darwin_raw_dev "$root_slice")"
+            log_info "Running ext4 consistency check (${e2fsck_dev})..."
+            _rvdk_dev_priv "$e2fsck_dev" "$e2fsck_bin" -pf "$e2fsck_dev" >/dev/null 2>&1 || fsck_rc=$?
+            if (( fsck_rc > 1 )) && [[ "$e2fsck_dev" != "$root_slice" ]]; then
+                fsck_rc=0
+                _rvdk_dev_priv "$root_slice" "$e2fsck_bin" -pf "$root_slice" >/dev/null 2>&1 || fsck_rc=$?
+            fi
             if (( fsck_rc > 1 )); then
-                log_warn "e2fsck returned ${fsck_rc} while hardening ${root_slice}; verify media health."
+                log_warn "e2fsck returned ${fsck_rc} while hardening ${e2fsck_dev}; verify media health."
             fi
         fi
         log_ok "Hardened ext4 rootfs : ${root_slice} (${notes[*]})"
@@ -2243,7 +2261,18 @@ _rvdk_flash_postprocess_raw() {
             _rvdk_seed_cidata_unexpire "Darwin" "$block_dev" "${slices[@]}" || true
         fi
         if [[ -n "$e2fsck_bin" && -x "$e2fsck_bin" ]]; then
-            _rvdk_dev_priv "$root_slice" "$e2fsck_bin" -pf "$root_slice" >/dev/null 2>&1 || true
+            local e2fsck_dev="" fsck_rc=0
+            e2fsck_dev="$(_rvdk_darwin_raw_dev "$root_slice")"
+            log_info "Verifying ext4 rootfs (${e2fsck_dev})..."
+            _rvdk_darwin_unmount_disk "$block_dev" "true" || true
+            _rvdk_dev_priv "$e2fsck_dev" "$e2fsck_bin" -p "$e2fsck_dev" >/dev/null 2>&1 || fsck_rc=$?
+            if (( fsck_rc > 1 )) && [[ "$e2fsck_dev" != "$root_slice" ]]; then
+                fsck_rc=0
+                _rvdk_dev_priv "$root_slice" "$e2fsck_bin" -p "$root_slice" >/dev/null 2>&1 || fsck_rc=$?
+            fi
+            if (( fsck_rc > 1 )); then
+                log_warn "e2fsck returned ${fsck_rc} on ${e2fsck_dev}; verify media health."
+            fi
         fi
         sync
         return 0
@@ -2468,7 +2497,12 @@ _rvdk_flash_postprocess_raw() {
         _rvdk_seed_cidata_unexpire "Linux" "$block_dev" "${linux_parts[@]}" || true
     fi
     if [[ -x "$e2fsck_bin" ]]; then
-        _rvdk_run_priv "$e2fsck_bin" -pf "$root_slice" >/dev/null 2>&1 || true
+        local post_rc=0
+        log_info "Verifying ext4 rootfs (${root_slice})..."
+        _rvdk_run_priv "$e2fsck_bin" -p "$root_slice" >/dev/null 2>&1 || post_rc=$?
+        if (( post_rc > 1 )); then
+            log_warn "e2fsck returned ${post_rc} on ${root_slice}; verify media health."
+        fi
     fi
     sync
 }

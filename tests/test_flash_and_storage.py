@@ -4916,3 +4916,66 @@ exec "{real_python3}" "$@"
         assert int(py_count_file.read_text(encoding="utf-8").strip()) == 3
         assert f"Relocated backup GPT: {fake_disk} (backup LBA {target_sectors - 1}," in fix.stdout
         assert diskutil_log.read_text(encoding="utf-8").count(f"unmountDisk force {fake_disk}") >= 3
+
+    def test_darwin_postprocess_uses_non_forced_e2fsck_p_with_status_log(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "bin"
+        e2fs_prefix = tmp_path / "mock_e2fs"
+        e2fs_sbin = e2fs_prefix / "sbin"
+        e2fs_sbin.mkdir(parents=True)
+
+        _make_darwin_uname_shim(bin_dir)
+        _make_diskutil_shim(bin_dir, "")
+        _write_exe(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "sync", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(
+            bin_dir / "brew",
+            f'#!/usr/bin/env bash\nif [[ "${{1:-}}" == "--prefix" && "${{2:-}}" == "e2fsprogs" ]]; then printf "%s\\n" "{e2fs_prefix}"; exit 0; fi\nexit 1\n',
+        )
+        _write_exe(
+            bin_dir / "sudo",
+            '#!/usr/bin/env bash\nif [[ "${1:-}" == "-v" ]]; then exit 0; fi\nexec "$@"\n',
+        )
+
+        e2fsck_log = tmp_path / "e2fsck.log"
+        _write_exe(
+            e2fs_sbin / "tune2fs",
+            """#!/usr/bin/env bash
+if [[ "${1:-}" == "-l" ]]; then
+    cat <<'EOF'
+Filesystem volume name:   cloudimg-rootfs
+Filesystem magic number:  0xEF53
+Filesystem features:      has_journal ext_attr metadata_csum
+Default mount options:    user_xattr acl
+Block count:              4000000
+Block size:               4096
+EOF
+fi
+exit 0
+""",
+        )
+        _write_exe(e2fs_sbin / "e2label", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(e2fs_sbin / "debugfs", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(
+            e2fs_sbin / "e2fsck",
+            f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{e2fsck_log}"
+exit 0
+""",
+        )
+
+        fake_dev_dir = tmp_path / "dev"
+        fake_dev_dir.mkdir()
+        fake_disk = fake_dev_dir / "disk5"
+        fake_slice = fake_dev_dir / "disk5s3"
+        fake_disk.write_bytes(b"")
+        fake_slice.write_bytes(b"")
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        res = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_flash_postprocess_raw "Darwin" "{fake_disk}" "auto" "" "false" "false" "riscv64" "" ""',
+            env=env,
+        )
+        assert res.returncode == 0, res.stderr
+        assert f"Verifying ext4 rootfs ({fake_slice})..." in res.stdout
+        assert e2fsck_log.read_text(encoding="utf-8").strip() == f"-p {fake_slice}"
