@@ -1170,6 +1170,245 @@ PY
     printf '%s\n' "$resolved"
 }
 
+# Patch a cloud-init #cloud-config user-data file to disable chpasswd forced expiry
+# (sp_lstchg=0) while preserving factory credentials for local UART/sudo recovery.
+# Exits 0 if modified, 3 if no forced expiry needed updating.
+_rvdk_patch_cloud_init_userdata_expire() {
+    local in_file="$1"
+    local out_file="$2"
+    [[ -r "$in_file" ]] || return 3
+
+    local rc=0
+    python3 - "$in_file" "$out_file" <<'PY' || rc=$?
+import re
+import sys
+
+in_path, out_path = sys.argv[1], sys.argv[2]
+raw = open(in_path, "r", encoding="utf-8", errors="replace").read()
+stripped = raw.lstrip("\ufeff \t\r\n")
+if not stripped.startswith("#cloud-config"):
+    sys.exit(3)
+
+newline = "\r\n" if "\r\n" in raw else "\n"
+lines = raw.splitlines()
+changed = False
+
+# Helper for flow-style chpasswd: { ... }
+flow_re = re.compile(r"^(\s*chpasswd\s*:\s*)\{(.*)\}(\s*(?:#.*)?)$")
+block_re = re.compile(r"^(\s*)chpasswd\s*:\s*(?:#.*)?$")
+expire_flow_re = re.compile(r"(\bexpire\s*:\s*)(true|yes|on|false|no|off)\b", re.IGNORECASE)
+expire_line_re = re.compile(r"^(\s*expire\s*:\s*)(true|yes|on|false|no|off)(\s*(?:#.*)?)$", re.IGNORECASE)
+password_top_re = re.compile(r"^password\s*:", re.IGNORECASE)
+
+found_chpasswd = False
+has_top_password = any(password_top_re.match(ln) for ln in lines)
+
+i = 0
+out_lines: list[str] = []
+while i < len(lines):
+    ln = lines[i]
+    m_flow = flow_re.match(ln)
+    if m_flow:
+        found_chpasswd = True
+        prefix, body, suffix = m_flow.group(1), m_flow.group(2), m_flow.group(3)
+        m_exp = expire_flow_re.search(body)
+        if m_exp:
+            if m_exp.group(2).lower() in ("true", "yes", "on"):
+                new_body = expire_flow_re.sub(r"\1false", body, count=1)
+                ln = f"{prefix}{{{new_body}}}{suffix}"
+                changed = True
+        else:
+            inner = body.strip()
+            new_body = f" expire: false, {inner} " if inner else " expire: false "
+            ln = f"{prefix}{{{new_body}}}{suffix}"
+            changed = True
+        out_lines.append(ln)
+        i += 1
+        continue
+
+    m_blk = block_re.match(ln)
+    if m_blk:
+        found_chpasswd = True
+        base_indent = len(m_blk.group(1))
+        out_lines.append(ln)
+        i += 1
+        block_lines: list[str] = []
+        while i < len(lines):
+            cur = lines[i]
+            if cur.strip() == "" or cur.lstrip().startswith("#"):
+                block_lines.append(cur)
+                i += 1
+                continue
+            cur_indent = len(cur) - len(cur.lstrip(" "))
+            if cur_indent <= base_indent:
+                break
+            block_lines.append(cur)
+            i += 1
+
+        # Determine direct child indentation inside chpasswd: block
+        child_indent: int | None = None
+        for cur in block_lines:
+            if cur.strip() == "" or cur.lstrip().startswith("#"):
+                continue
+            ci = len(cur) - len(cur.lstrip(" "))
+            if child_indent is None or ci < child_indent:
+                child_indent = ci
+        if child_indent is None:
+            child_indent = base_indent + 2
+
+        saw_expire = False
+        patched_block: list[str] = []
+        in_scalar_block = False
+        scalar_parent_indent = -1
+        for cur in block_lines:
+            if cur.strip() == "" or cur.lstrip().startswith("#"):
+                patched_block.append(cur)
+                continue
+            ci = len(cur) - len(cur.lstrip(" "))
+            if in_scalar_block:
+                if ci > scalar_parent_indent:
+                    patched_block.append(cur)
+                    continue
+                in_scalar_block = False
+
+            if ci == child_indent:
+                m_el = expire_line_re.match(cur)
+                if m_el:
+                    saw_expire = True
+                    if m_el.group(2).lower() in ("true", "yes", "on"):
+                        cur = f"{m_el.group(1)}false{m_el.group(3)}"
+                        changed = True
+                elif re.match(r"^\s*[A-Za-z0-9_-]+\s*:\s*[|>][+-]?\s*(?:#.*)?$", cur):
+                    in_scalar_block = True
+                    scalar_parent_indent = ci
+            patched_block.append(cur)
+
+        if not saw_expire:
+            patched_block.insert(0, (" " * child_indent) + "expire: false")
+            changed = True
+
+        out_lines.extend(patched_block)
+        continue
+
+    out_lines.append(ln)
+    i += 1
+
+if not found_chpasswd and has_top_password:
+    out_lines.extend(["chpasswd:", "  expire: false"])
+    changed = True
+
+if not changed:
+    sys.exit(3)
+
+with open(out_path, "w", encoding="utf-8") as fh:
+    fh.write(newline.join(out_lines) + newline)
+PY
+    return "$rc"
+}
+
+# Best-effort offline patch of a FAT/vfat CIDATA NoCloud partition on the flashed media
+# so cloud-init's cc_set_passwords never invokes `passwd -e` (zero boot race window).
+_rvdk_seed_cidata_unexpire() {
+    local os_type="$1"
+    local block_dev="$2"
+    shift 2
+    local -a parts=("$@")
+    (( ${#parts[@]} > 0 )) || return 0
+
+    _rvdk_flash_register_cleanup
+    local part=""
+    for part in "${parts[@]}"; do
+        [[ -n "$part" && -e "$part" ]] || continue
+
+        local is_cidata="false"
+        if [[ "$os_type" == "Darwin" ]]; then
+            local dinfo="" vol_lbl="" fs_pers="" fs_bundle=""
+            dinfo="$(diskutil info "$part" 2>/dev/null || true)"
+            vol_lbl="$(awk -F: '/Volume Name:/ {sub(/^[ \t]+/, "", $2); print tolower($2); exit}' <<< "$dinfo")"
+            fs_pers="$(awk -F: '/File System Personality:/ {sub(/^[ \t]+/, "", $2); print tolower($2); exit}' <<< "$dinfo")"
+            fs_bundle="$(awk -F: '/Type \(Bundle\):/ {sub(/^[ \t]+/, "", $2); print tolower($2); exit}' <<< "$dinfo")"
+            if [[ "$vol_lbl" == "cidata" && ( "$fs_bundle" == "msdos" || "$fs_pers" == *fat* ) ]]; then
+                is_cidata="true"
+            fi
+        else
+            local lbl="" fstype=""
+            lbl="$(_rvdk_run_priv blkid -s LABEL -o value "$part" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+            fstype="$(_rvdk_run_priv blkid -s TYPE -o value "$part" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+            if [[ "$lbl" == "cidata" && ( "$fstype" == "vfat" || "$fstype" == "msdos" || "$fstype" == "fat" ) ]]; then
+                is_cidata="true"
+            fi
+        fi
+
+        [[ "$is_cidata" == "true" ]] || continue
+
+        _RVDK_FLASH_TMP_MNT="$(mktemp -d "/tmp/rvdk_cidata.XXXXXX")"
+        local mounted="false"
+        if [[ "$os_type" == "Darwin" ]]; then
+            diskutil unmount "$part" >/dev/null 2>&1 || true
+            if _rvdk_dev_priv "$part" mount_msdos -o nobrowse "$part" "$_RVDK_FLASH_TMP_MNT" >/dev/null 2>&1; then
+                mounted="true"
+            fi
+        else
+            if _rvdk_run_priv mount "$part" "$_RVDK_FLASH_TMP_MNT" >/dev/null 2>&1; then
+                mounted="true"
+            fi
+        fi
+
+        if [[ "$mounted" != "true" ]]; then
+            rmdir "$_RVDK_FLASH_TMP_MNT" 2>/dev/null || true
+            _RVDK_FLASH_TMP_MNT=""
+            continue
+        fi
+
+        local canon_mnt=""
+        canon_mnt="$(readlink -f "$_RVDK_FLASH_TMP_MNT" 2>/dev/null || true)"
+        local ud_name="" ud_path="" canon_ud=""
+        for ud_name in user-data user-data.txt; do
+            ud_path="${_RVDK_FLASH_TMP_MNT}/${ud_name}"
+            [[ ! -L "$ud_path" && -f "$ud_path" ]] || continue
+            canon_ud="$(readlink -f "$ud_path" 2>/dev/null || true)"
+            [[ -n "$canon_mnt" && -n "$canon_ud" && "$canon_ud" == "${canon_mnt}/"* ]] || continue
+
+            local old_umask tmp_ud_in tmp_ud_out patch_rc=0
+            old_umask="$(umask)"
+            umask 077
+            tmp_ud_in="$(mktemp "/tmp/rvdk_cidata_in.XXXXXX")"
+            tmp_ud_out="$(mktemp "/tmp/rvdk_cidata_out.XXXXXX")"
+            _RVDK_TMPFILES+=("$tmp_ud_in" "$tmp_ud_out")
+            umask "$old_umask"
+
+            if _rvdk_run_priv cat "$canon_ud" > "$tmp_ud_in" 2>/dev/null; then
+                _rvdk_patch_cloud_init_userdata_expire "$tmp_ud_in" "$tmp_ud_out" || patch_rc=$?
+                if (( patch_rc == 0 )) && [[ -s "$tmp_ud_out" ]]; then
+                    if _rvdk_run_priv tee "$canon_ud" < "$tmp_ud_out" >/dev/null 2>&1; then
+                        log_ok "Cleared CIDATA chpasswd forced-expiry (${part}:/${ud_name})"
+                    fi
+                fi
+            fi
+
+            rm -f "$tmp_ud_in" "$tmp_ud_out"
+            if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+                _rvdk_untrack_tmpfile "$tmp_ud_in"
+                _rvdk_untrack_tmpfile "$tmp_ud_out"
+            fi
+        done
+
+        sync
+        if [[ "$os_type" == "Darwin" ]]; then
+            diskutil unmount "$_RVDK_FLASH_TMP_MNT" >/dev/null 2>&1 || _rvdk_dev_priv "$part" umount "$_RVDK_FLASH_TMP_MNT" >/dev/null 2>&1 || true
+        else
+            _rvdk_run_priv umount "$_RVDK_FLASH_TMP_MNT" >/dev/null 2>&1 || true
+        fi
+        rmdir "$_RVDK_FLASH_TMP_MNT" 2>/dev/null || true
+        _RVDK_FLASH_TMP_MNT=""
+    done
+
+    if [[ "$os_type" == "Darwin" ]]; then
+        diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
 # Offline ext4 SSH pre-seeding via debugfs (works on macOS + Linux without mounting):
 #   1. Injects validated OpenSSH public key(s) into <home>/.ssh/authorized_keys (0700/0600)
 #   2. Clears forced password expiry (sp_lstchg == 0 -> today UTC epoch day) in /etc/shadow
@@ -1377,15 +1616,19 @@ EOF
 
     local -a actions=("authorized_keys")
 
+    local flash_epoch_day=""
+    flash_epoch_day="$(python3 -c 'import time; d = int(time.time()) // 86400; print(d if d >= 20000 else 20500)')"
+    [[ "$flash_epoch_day" =~ ^[0-9]+$ ]] || flash_epoch_day="20500"
+
     # Clear forced password expiry (sp_lstchg == 0) in /etc/shadow for target_user
     local stat_shadow=""
     if _rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "cat /etc/shadow" "$root_slice" > "$tmp_shadow_in" 2>/dev/null && [[ -s "$tmp_shadow_in" ]]; then
         local shadow_rc=0
-        python3 - "$target_user" "$tmp_shadow_in" "$tmp_shadow" <<'PY' || shadow_rc=$?
-import sys, time
+        python3 - "$target_user" "$tmp_shadow_in" "$tmp_shadow" "$flash_epoch_day" <<'PY' || shadow_rc=$?
+import sys
 
 target = sys.argv[1]
-today_days = str(int(time.time()) // 86400)
+today_days = sys.argv[4]
 with open(sys.argv[2], "r", encoding="utf-8", errors="replace") as in_fh:
     lines = in_fh.read().splitlines()
 changed = False
@@ -1447,26 +1690,51 @@ EOF
     fi
 
     # Cloud-init images (e.g., Ubuntu 24.04 with CIDATA NoCloud seed) create the default
-    # non-root user (such as 'ubuntu') on first boot and may set `chpasswd: { expire: True }`.
+    # non-root user (such as 'ubuntu') on first boot and run `set-passwords` in
+    # `cloud-config.service` (which may apply CIDATA `chpasswd: { expire: True }`).
     # Drop /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg so cloud-init injects the SSH key into its
-    # default user, plus a self-cleaning cloud-init.service.d ExecStartPost drop-in to clear
-    # forced password expiry immediately after cloud-init's init stage completes.
+    # default user, patch any ext4-embedded NoCloud seed user-data, and install a self-cleaning
+    # ExecStartPost/ExecStopPost drop-in on the stage running set-passwords (cloud-config.service)
+    # using a literal epoch day (zero systemd % specifier or $ variable expansion hazards).
+    local -a tmp_nocloud_files=()
     local stat_cloud_d=""
     stat_cloud_d="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/cloud/cloud.cfg.d" "$root_slice" 2>/dev/null || true)"
     if grep -q "Type: directory" <<< "$stat_cloud_d"; then
-        local cloud_cfg_raw="" cloud_default_user="ubuntu"
+        local cloud_cfg_raw="" cloud_default_user="ubuntu" ci_pw_unit="cloud-config.service"
         cloud_cfg_raw="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "cat /etc/cloud/cloud.cfg" "$root_slice" 2>/dev/null || true)"
         if [[ -n "$cloud_cfg_raw" ]]; then
-            local parsed_cdu=""
-            parsed_cdu="$(RVDK_CLOUD_CFG="$cloud_cfg_raw" python3 - <<'PY'
+            local parsed_meta="" parsed_cdu="" parsed_unit=""
+            parsed_meta="$(RVDK_CLOUD_CFG="$cloud_cfg_raw" python3 - <<'PY'
 import os, re
+
 txt = os.environ.get("RVDK_CLOUD_CFG", "")
 m = re.search(r"default_user:\s*\n(?:\s+#.*\n)*\s+name:\s*([a-z_][a-z0-9_-]{0,31})\b", txt)
-if m:
-    print(m.group(1))
+user = m.group(1) if m else ""
+
+stage_to_unit = {
+    "cloud_init_modules": "cloud-init.service",
+    "cloud_config_modules": "cloud-config.service",
+    "cloud_final_modules": "cloud-final.service",
+}
+unit = "cloud-config.service"
+cur_stage = ""
+for raw in txt.splitlines():
+    st = raw.strip()
+    if not st or st.startswith("#"):
+        continue
+    if not raw.startswith((" ", "\t")):
+        cur_stage = st.split(":", 1)[0].strip() if ":" in st else ""
+        continue
+    if cur_stage in stage_to_unit and re.match(r"^-\s*(?:\[\s*)?set[-_]passwords\b", st):
+        unit = stage_to_unit[cur_stage]
+        break
+
+print(f"{user}|{unit}")
 PY
 )"
+            IFS='|' read -r parsed_cdu parsed_unit <<< "$parsed_meta"
             [[ -n "$parsed_cdu" ]] && cloud_default_user="$parsed_cdu"
+            [[ -n "$parsed_unit" ]] && ci_pw_unit="$parsed_unit"
         fi
         if [[ -n "$ssh_user_hint" && "$ssh_user_hint" != "root" ]]; then
             cloud_default_user="$ssh_user_hint"
@@ -1511,32 +1779,71 @@ sif /etc/cloud/cloud.cfg.d/99-rvdk-ssh.cfg mode 0100644
 EOF
         actions+=("cloud-init-ssh")
 
+        # Patch any ext4-embedded NoCloud user-data seeds so cc_set_passwords never expires the password
+        local nc_path="" nc_stat=""
+        for nc_path in /var/lib/cloud/seed/nocloud/user-data /var/lib/cloud/seed/nocloud-net/user-data; do
+            nc_stat="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat ${nc_path}" "$root_slice" 2>/dev/null || true)"
+            grep -q "Type: regular" <<< "$nc_stat" || continue
+            local tmp_nc_in tmp_nc_out nc_rc=0
+            old_umask="$(umask)"
+            umask 077
+            tmp_nc_in="$(mktemp "/tmp/rvdk_nc_in.XXXXXX")"
+            tmp_nc_out="$(mktemp "/tmp/rvdk_nc_out.XXXXXX")"
+            _RVDK_TMPFILES+=("$tmp_nc_in" "$tmp_nc_out")
+            tmp_nocloud_files+=("$tmp_nc_in" "$tmp_nc_out")
+            umask "$old_umask"
+            if _rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "cat ${nc_path}" "$root_slice" > "$tmp_nc_in" 2>/dev/null && [[ -s "$tmp_nc_in" ]]; then
+                _rvdk_patch_cloud_init_userdata_expire "$tmp_nc_in" "$tmp_nc_out" || nc_rc=$?
+                if (( nc_rc == 0 )) && [[ -s "$tmp_nc_out" ]]; then
+                    cat <<EOF >> "$tmp_cmds"
+rm ${nc_path}
+write ${tmp_nc_out} ${nc_path}
+sif ${nc_path} uid 0
+sif ${nc_path} gid 0
+sif ${nc_path} mode 0100644
+EOF
+                    actions+=("nocloud-unexpire")
+                fi
+            fi
+        done
+
         local stat_sysd=""
         stat_sysd="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/systemd/system" "$root_slice" 2>/dev/null || true)"
         if grep -q "Type: directory" <<< "$stat_sysd"; then
+            local dropin_dir="/etc/systemd/system/${ci_pw_unit}.d"
+            local dropin_path="${dropin_dir}/99-rvdk-ssh-unexpire.conf"
             local stat_ci_d=""
-            stat_ci_d="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat /etc/systemd/system/cloud-init.service.d" "$root_slice" 2>/dev/null || true)"
+            stat_ci_d="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat ${dropin_dir}" "$root_slice" 2>/dev/null || true)"
             if ! grep -q "Type: directory" <<< "$stat_ci_d"; then
                 cat <<EOF >> "$tmp_cmds"
-mkdir /etc/systemd/system/cloud-init.service.d
-sif /etc/systemd/system/cloud-init.service.d uid 0
-sif /etc/systemd/system/cloud-init.service.d gid 0
-sif /etc/systemd/system/cloud-init.service.d mode 040755
+mkdir ${dropin_dir}
+sif ${dropin_dir} uid 0
+sif ${dropin_dir} gid 0
+sif ${dropin_dir} mode 040755
 EOF
             fi
             cat <<EOF > "$tmp_dropin"
 # Provisioned offline by RVDK flasher (--ssh-key)
-# Clears CIDATA chpasswd forced-expiry right after cloud-init init stage and self-cleans.
+# Clears CIDATA chpasswd forced-expiry right after ${ci_pw_unit} (set-passwords) and self-cleans.
 [Service]
-ExecStartPost=-/bin/sh -c 'd=\$(( \$(date -u +%s) / 86400 )); [ "\$d" -lt 20000 ] && d=20500; id "${cloud_default_user}" >/dev/null 2>&1 && chage -d "\$d" "${cloud_default_user}" 2>/dev/null || true; rm -f /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf'
+ExecStartPost=-/bin/sh -c '[ -f ${dropin_path} ] || exit 0; id "${cloud_default_user}" >/dev/null 2>&1 && chage -d ${flash_epoch_day} "${cloud_default_user}" 2>/dev/null || true; rm -f ${dropin_path}'
+ExecStopPost=-/bin/sh -c '[ -f ${dropin_path} ] || exit 0; id "${cloud_default_user}" >/dev/null 2>&1 && chage -d ${flash_epoch_day} "${cloud_default_user}" 2>/dev/null || true; rm -f ${dropin_path}'
 EOF
             cat <<EOF >> "$tmp_cmds"
-rm /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf
-write ${tmp_dropin} /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf
-sif /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf uid 0
-sif /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf gid 0
-sif /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf mode 0100644
+rm ${dropin_path}
+write ${tmp_dropin} ${dropin_path}
+sif ${dropin_path} uid 0
+sif ${dropin_path} gid 0
+sif ${dropin_path} mode 0100644
 EOF
+            if [[ "$ci_pw_unit" != "cloud-init.service" ]]; then
+                local legacy_dropin="/etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf"
+                local stat_legacy=""
+                stat_legacy="$(_rvdk_dev_priv "$root_slice" "$debugfs_bin" -R "stat ${legacy_dropin}" "$root_slice" 2>/dev/null || true)"
+                if grep -q "Type: regular" <<< "$stat_legacy"; then
+                    printf 'rm %s\n' "$legacy_dropin" >> "$tmp_cmds"
+                fi
+            fi
             actions+=("cloud-init-unexpire")
         fi
     fi
@@ -1545,6 +1852,9 @@ EOF
     _rvdk_dev_priv "$root_slice" "$debugfs_bin" -w -f "$tmp_cmds" "$root_slice" >/dev/null 2>&1 || dbg_rc=$?
 
     rm -f "$tmp_ak" "$tmp_shadow_in" "$tmp_shadow" "$tmp_sshd" "$tmp_cloud" "$tmp_dropin" "$tmp_cmds"
+    if (( ${#tmp_nocloud_files[@]} > 0 )); then
+        rm -f "${tmp_nocloud_files[@]}"
+    fi
     if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
         _rvdk_untrack_tmpfile "$tmp_ak"
         _rvdk_untrack_tmpfile "$tmp_shadow_in"
@@ -1553,6 +1863,10 @@ EOF
         _rvdk_untrack_tmpfile "$tmp_cloud"
         _rvdk_untrack_tmpfile "$tmp_dropin"
         _rvdk_untrack_tmpfile "$tmp_cmds"
+        local _ncf=""
+        for _ncf in "${tmp_nocloud_files[@]}"; do
+            _rvdk_untrack_tmpfile "$_ncf"
+        done
     fi
 
     if (( dbg_rc != 0 )); then
@@ -1807,11 +2121,9 @@ _rvdk_flash_postprocess_raw() {
         fi
 
         _rvdk_seed_ext4_rtc_floor "$debugfs_bin" "$tune2fs_bin" "$root_slice"
-    if [[ -n "$ssh_key_file" ]]; then
-        _rvdk_seed_ext4_ssh_access "$debugfs_bin" "$root_slice" "$ssh_key_file" "$ssh_user_hint" || true
-    fi
         if [[ -n "$ssh_key_file" ]]; then
             _rvdk_seed_ext4_ssh_access "$debugfs_bin" "$root_slice" "$ssh_key_file" "$ssh_user_hint" || true
+            _rvdk_seed_cidata_unexpire "Darwin" "$block_dev" "${slices[@]}" || true
         fi
         if [[ -n "$e2fsck_bin" && -x "$e2fsck_bin" ]]; then
             _rvdk_dev_priv "$root_slice" "$e2fsck_bin" -pf "$root_slice" >/dev/null 2>&1 || true
@@ -2034,6 +2346,10 @@ _rvdk_flash_postprocess_raw() {
     fi
 
     _rvdk_seed_ext4_rtc_floor "$debugfs_bin" "$tune2fs_bin" "$root_slice"
+    if [[ -n "$ssh_key_file" ]]; then
+        _rvdk_seed_ext4_ssh_access "$debugfs_bin" "$root_slice" "$ssh_key_file" "$ssh_user_hint" || true
+        _rvdk_seed_cidata_unexpire "Linux" "$block_dev" "${linux_parts[@]}" || true
+    fi
     if [[ -x "$e2fsck_bin" ]]; then
         _rvdk_run_priv "$e2fsck_bin" -pf "$root_slice" >/dev/null 2>&1 || true
     fi

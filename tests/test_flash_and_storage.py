@@ -6,6 +6,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -4368,11 +4370,61 @@ exec "$@"
         assert pub_key_line in ci_cfg
         assert "expire: false" in ci_cfg
 
-        # 2. systemd drop-in clears CIDATA chpasswd forced-expiry right after cloud-init.service
-        dropin = dbg_cat("/etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf")
+        # 2. systemd drop-in clears CIDATA chpasswd forced-expiry right after cloud-config.service
+        #    (where set-passwords runs), with zero systemd % or $ expansion hazards, on both
+        #    normal completion (ExecStartPost) and degraded failure (ExecStopPost).
+        dropin = dbg_cat("/etc/systemd/system/cloud-config.service.d/99-rvdk-ssh-unexpire.conf")
         assert "ExecStartPost=" in dropin
-        assert 'chage -d "$d" "ubuntu"' in dropin
-        assert "rm -f /etc/systemd/system/cloud-init.service.d/99-rvdk-ssh-unexpire.conf" in dropin
+        assert "ExecStopPost=" in dropin
+        assert "%" not in dropin, f"Unescaped systemd specifier in drop-in:\n{dropin}"
+        assert "$" not in dropin, f"Unescaped systemd env var in drop-in:\n{dropin}"
+        assert re.search(r'chage -d [2-9][0-9]{4} "ubuntu"', dropin), dropin
+        assert "rm -f /etc/systemd/system/cloud-config.service.d/99-rvdk-ssh-unexpire.conf" in dropin
+
+        # Execute the parsed ExecStartPost command under a real systemd specifier/env expander
+        # to verify it clears sp_lstchg=0 after cloud-config.service and self-cleans.
+        mock_root = tmp_path / "sysroot"
+        mock_dropin = mock_root / "etc/systemd/system/cloud-config.service.d/99-rvdk-ssh-unexpire.conf"
+        mock_dropin.parent.mkdir(parents=True)
+        mock_dropin.write_text(dropin, encoding="utf-8")
+        lstchg_file = tmp_path / "lstchg"
+        lstchg_file.write_text("0", encoding="utf-8")
+        mock_bin = tmp_path / "mock_bin"
+        mock_bin.mkdir()
+        _write_exe(mock_bin / "id", '#!/bin/sh\n[ "$1" = "ubuntu" ] && exit 0; exit 1\n')
+        _write_exe(
+            mock_bin / "chage",
+            f'#!/bin/sh\n'
+            f'if [ "$1" = "-d" ] && printf "%s" "$2" | grep -Eq "^[0-9]+$" && [ "$3" = "ubuntu" ]; then\n'
+            f'  printf "%s" "$2" > "{lstchg_file}"\n'
+            f'  exit 0\n'
+            f'fi\n'
+            f'exit 1\n',
+        )
+        exec_post_line = next(ln for ln in dropin.splitlines() if ln.startswith("ExecStartPost="))
+        exec_cmd = exec_post_line.split("=", 1)[1].strip().lstrip("-+@!:")
+        argv = [
+            a.replace("/etc/systemd/system", str(mock_root / "etc/systemd/system"))
+            for a in shlex.split(exec_cmd)
+        ]
+        env = os.environ.copy()
+        env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
+        res = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+        assert res.returncode == 0, res.stderr
+        assert int(lstchg_file.read_text(encoding="utf-8")) >= 20000
+        assert not mock_dropin.exists()
+
+        # Verify ExecStopPost is a clean no-op after ExecStartPost has self-cleaned
+        lstchg_file.write_text("21999", encoding="utf-8")
+        exec_stop_line = next(ln for ln in dropin.splitlines() if ln.startswith("ExecStopPost="))
+        stop_cmd = exec_stop_line.split("=", 1)[1].strip().lstrip("-+@!:")
+        stop_argv = [
+            a.replace("/etc/systemd/system", str(mock_root / "etc/systemd/system"))
+            for a in shlex.split(stop_cmd)
+        ]
+        res_stop = subprocess.run(stop_argv, env=env, capture_output=True, text=True, check=False)
+        assert res_stop.returncode == 0, res_stop.stderr
+        assert lstchg_file.read_text(encoding="utf-8") == "21999"
 
         # 3. root authorized_keys + key-only sshd drop-in also present
         assert dbg_cat("/root/.ssh/authorized_keys").strip() == pub_key_line
@@ -4381,3 +4433,212 @@ exec "$@"
         # 4. Filesystem passes e2fsck -fn cleanly
         ck = subprocess.run([e2fsck_bin, "-fn", str(ext4_img)], capture_output=True, text=True, check=False)
         assert ck.returncode == 0, ck.stdout + ck.stderr
+
+    def test_cloud_init_userdata_expire_patcher_and_nocloud_seed_and_postprocess_parity(
+        self, tmp_path: Path
+    ) -> None:
+        # 1. Verify _rvdk_patch_cloud_init_userdata_expire handles all canonical Ubuntu user-data shapes
+        cases = [
+            (
+                "flow_true",
+                "#cloud-config\npassword: ubuntu\nchpasswd: { expire: True }\nssh_pwauth: True\n",
+                "expire: false",
+            ),
+            (
+                "block_true",
+                "#cloud-config\nchpasswd:\n  expire: True\n  list: |\n    ubuntu:ubuntu\n",
+                "  expire: false",
+            ),
+            (
+                "block_omitted_expire",
+                "#cloud-config\nchpasswd:\n  list: |\n    ubuntu:ubuntu\n",
+                "  expire: false",
+            ),
+            (
+                "password_only",
+                "#cloud-config\npassword: ubuntu\nssh_pwauth: True\n",
+                "chpasswd:\n  expire: false",
+            ),
+        ]
+        for name, raw, expected in cases:
+            src = tmp_path / f"{name}_in"
+            dst = tmp_path / f"{name}_out"
+            src.write_text(raw, encoding="utf-8")
+            r = _run_bash(
+                f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+                f'_rvdk_patch_cloud_init_userdata_expire "{src}" "{dst}"'
+            )
+            assert r.returncode == 0, f"{name}: rc={r.returncode} stderr={r.stderr}"
+            patched = dst.read_text(encoding="utf-8")
+            assert expected in patched, f"{name}: got:\n{patched}"
+            assert not re.search(r"expire\s*:\s*(?:true|yes|on)\b", patched, re.IGNORECASE), patched
+
+            # Second pass must be idempotent (rc=3)
+            dst2 = tmp_path / f"{name}_out2"
+            r2 = _run_bash(
+                f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+                f'rc=0; _rvdk_patch_cloud_init_userdata_expire "{dst}" "{dst2}" || rc=$?; echo "rc=$rc"'
+            )
+            assert "rc=3" in r2.stdout, f"{name} idempotency failed: {r2.stdout} {r2.stderr}"
+
+        # Unrelated expire key outside chpasswd must NOT be touched
+        unrelated = tmp_path / "unrelated_in"
+        unrelated_out = tmp_path / "unrelated_out"
+        unrelated.write_text("#cloud-config\npackage_update: true\nother:\n  expire: true\n", encoding="utf-8")
+        ru = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'rc=0; _rvdk_patch_cloud_init_userdata_expire "{unrelated}" "{unrelated_out}" || rc=$?; echo "rc=$rc"'
+        )
+        assert "rc=3" in ru.stdout, ru.stdout + ru.stderr
+
+        # 2. Verify ext4-embedded NoCloud seed is patched during _rvdk_seed_ext4_ssh_access
+        e2fs_dirs = [
+            Path("/opt/homebrew/opt/e2fsprogs/sbin"),
+            Path("/usr/local/opt/e2fsprogs/sbin"),
+            Path("/sbin"),
+            Path("/usr/sbin"),
+        ]
+        mke2fs_bin = debugfs_bin = e2fsck_bin = None
+        for d in e2fs_dirs:
+            if (d / "mke2fs").is_file() and (d / "debugfs").is_file() and (d / "e2fsck").is_file():
+                mke2fs_bin = str(d / "mke2fs")
+                debugfs_bin = str(d / "debugfs")
+                e2fsck_bin = str(d / "e2fsck")
+                break
+        if mke2fs_bin and debugfs_bin and e2fsck_bin:
+            ext4_img = tmp_path / "nocloud.ext4"
+            ext4_img.write_bytes(b"\x00" * (8 * 1024 * 1024))
+            subprocess.run([mke2fs_bin, "-t", "ext4", "-q", "-F", str(ext4_img)], check=True)
+            passwd_src = tmp_path / "passwd"
+            passwd_src.write_text("root:x:0:0:root:/root:/bin/bash\n", encoding="utf-8")
+            ud_src = tmp_path / "user-data"
+            ud_src.write_text(
+                "#cloud-config\npassword: ubuntu\nchpasswd: { expire: True }\nssh_pwauth: True\n",
+                encoding="utf-8",
+            )
+            init_cmds = tmp_path / "nc_cmds"
+            init_cmds.write_text(
+                f"mkdir /etc\n"
+                f"mkdir /etc/cloud\n"
+                f"mkdir /etc/cloud/cloud.cfg.d\n"
+                f"mkdir /etc/systemd\n"
+                f"mkdir /etc/systemd/system\n"
+                f"mkdir /var\n"
+                f"mkdir /var/lib\n"
+                f"mkdir /var/lib/cloud\n"
+                f"mkdir /var/lib/cloud/seed\n"
+                f"mkdir /var/lib/cloud/seed/nocloud\n"
+                f"mkdir /root\n"
+                f"write {passwd_src} /etc/passwd\n"
+                f"write {ud_src} /var/lib/cloud/seed/nocloud/user-data\n",
+                encoding="utf-8",
+            )
+            subprocess.run([debugfs_bin, "-w", "-f", str(init_cmds), str(ext4_img)], check=True)
+            pub = tmp_path / "id_ed25519.pub"
+            pub.write_text(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyPayloadForRvdkFlasher1234567890 tester@host\n",
+                encoding="utf-8",
+            )
+            run_nc = _run_bash(
+                f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+                f'_rvdk_seed_ext4_ssh_access "{debugfs_bin}" "{ext4_img}" "{pub}" ""'
+            )
+            assert run_nc.returncode == 0, run_nc.stderr
+            assert "nocloud-unexpire" in run_nc.stdout
+            patched_ud = subprocess.run(
+                [debugfs_bin, "-R", "cat /var/lib/cloud/seed/nocloud/user-data", str(ext4_img)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            assert "expire: false" in patched_ud
+            ck = subprocess.run([e2fsck_bin, "-fn", str(ext4_img)], capture_output=True, text=True, check=False)
+            assert ck.returncode == 0, ck.stdout + ck.stderr
+
+        # 3. Verify _rvdk_seed_cidata_unexpire patches a FAT CIDATA partition on both Darwin and Linux
+        for os_kind in ("Darwin", "Linux"):
+            cidata_dir = tmp_path / f"cidata_{os_kind.lower()}"
+            cidata_dir.mkdir()
+            fake_part = cidata_dir / "part2"
+            fake_part.write_bytes(b"fake")
+            backing_dir = cidata_dir / "fat_backing"
+            backing_dir.mkdir()
+            backing_ud = backing_dir / "user-data"
+            backing_ud.write_text(
+                "#cloud-config\npassword: ubuntu\nchpasswd: { expire: True }\nssh_pwauth: True\n",
+                encoding="utf-8",
+            )
+            mock_bin = cidata_dir / "bin"
+            mock_bin.mkdir()
+            _write_exe(mock_bin / "sudo", '#!/bin/sh\nexec "$@"\n')
+            if os_kind == "Darwin":
+                _write_exe(
+                    mock_bin / "diskutil",
+                    f'#!/bin/sh\n'
+                    f'if [ "$1" = "info" ]; then\n'
+                    f'  printf "   Volume Name:               CIDATA\\n"\n'
+                    f'  printf "   File System Personality:   MS-DOS FAT32\\n"\n'
+                    f'  printf "   Type (Bundle):             msdos\\n"\n'
+                    f'elif [ "$1" = "unmount" ] && [ -d "$2" ] && [ -f "$2/user-data" ]; then\n'
+                    f'  cp "$2/user-data" "{backing_ud}"\n'
+                    f'  rm -f "$2/user-data"\n'
+                    f'fi\n'
+                    f'exit 0\n',
+                )
+                _write_exe(
+                    mock_bin / "mount_msdos",
+                    f'#!/bin/sh\n'
+                    f'# mount_msdos -o nobrowse <part> <mnt>\n'
+                    f'mnt="$4"\n'
+                    f'cp "{backing_ud}" "$mnt/user-data"\n'
+                    f'exit 0\n',
+                )
+                _write_exe(
+                    mock_bin / "umount",
+                    f'#!/bin/sh\n'
+                    f'if [ -f "$1/user-data" ]; then cp "$1/user-data" "{backing_ud}"; rm -f "$1/user-data"; fi\n'
+                    f'exit 0\n',
+                )
+            else:
+                _write_exe(
+                    mock_bin / "blkid",
+                    '#!/bin/sh\n'
+                    'case "$*" in\n'
+                    '  *LABEL*) printf "CIDATA\\n" ;;\n'
+                    '  *TYPE*)  printf "vfat\\n" ;;\n'
+                    'esac\n'
+                    'exit 0\n',
+                )
+                _write_exe(
+                    mock_bin / "mount",
+                    f'#!/bin/sh\n'
+                    f'cp "{backing_ud}" "$2/user-data"\n'
+                    f'exit 0\n',
+                )
+                _write_exe(
+                    mock_bin / "umount",
+                    f'#!/bin/sh\n'
+                    f'if [ -f "$1/user-data" ]; then cp "$1/user-data" "{backing_ud}"; rm -f "$1/user-data"; fi\n'
+                    f'exit 0\n',
+                )
+
+            env = os.environ.copy()
+            env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
+            rc_ci = _run_bash(
+                f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+                f'_rvdk_seed_cidata_unexpire "{os_kind}" "{cidata_dir}/disk" "{fake_part}"',
+                env=env,
+            )
+            assert rc_ci.returncode == 0, f"{os_kind}: {rc_ci.stdout} {rc_ci.stderr}"
+            assert "Cleared CIDATA chpasswd forced-expiry" in rc_ci.stdout, rc_ci.stdout
+            assert "expire: false" in backing_ud.read_text(encoding="utf-8")
+
+        # 4. Verify _rvdk_flash_postprocess_raw invokes SSH + CIDATA seeding exactly once on BOTH Darwin and Linux
+        flash_txt = (REPO_ROOT / "src/lib/flash.sh").read_text(encoding="utf-8")
+        m_fn = re.search(r"(?ms)^_rvdk_flash_postprocess_raw\(\)\s*\{.*?^\}", flash_txt)
+        assert m_fn is not None
+        darwin_part, linux_part = m_fn.group(0).split("# Linux post-flash processing", 1)
+        assert len(re.findall(r"_rvdk_seed_ext4_ssh_access\b", darwin_part)) == 1
+        assert len(re.findall(r"_rvdk_seed_ext4_ssh_access\b", linux_part)) == 1
+        assert len(re.findall(r"_rvdk_seed_cidata_unexpire\b", darwin_part)) == 1
+        assert len(re.findall(r"_rvdk_seed_cidata_unexpire\b", linux_part)) == 1
