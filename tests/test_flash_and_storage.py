@@ -4642,3 +4642,277 @@ exec "$@"
         assert len(re.findall(r"_rvdk_seed_ext4_ssh_access\b", linux_part)) == 1
         assert len(re.findall(r"_rvdk_seed_cidata_unexpire\b", darwin_part)) == 1
         assert len(re.findall(r"_rvdk_seed_cidata_unexpire\b", linux_part)) == 1
+
+
+class TestDarwinRawDeviceQuiesceAndRetry:
+    def test_darwin_stream_raw_retries_resource_busy_and_fails_fast_on_io_error(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+        diskutil_log = tmp_path / "diskutil.log"
+        _make_diskutil_shim(bin_dir, "", call_log=diskutil_log)
+        _write_exe(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(
+            bin_dir / "sudo",
+            '#!/usr/bin/env bash\nif [[ "${1:-}" == "-v" ]]; then exit 0; fi\nexec "$@"\n',
+        )
+
+        # 1. Transient Resource busy on attempts 1-2, succeeds on attempt 3
+        dd_count_file = tmp_path / "dd_count"
+        dd_count_file.write_text("0\n", encoding="utf-8")
+        _write_exe(
+            bin_dir / "dd",
+            f"""#!/usr/bin/env bash
+c="$(cat "{dd_count_file}")"
+c=$(( c + 1 ))
+printf '%s\\n' "$c" > "{dd_count_file}"
+if (( c < 3 )); then
+    printf 'dd: /dev/rdisk5: Resource busy\\n' >&2
+    exit 1
+fi
+exit 0
+""",
+        )
+        img = tmp_path / "titan.img"
+        img.write_bytes(b"\x00" * 4096)
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        ok_retry = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_flash_stream_raw "Darwin" "/dev/disk5" "/dev/rdisk5" "{img}" "4m" "of=/dev/rdisk5" "bs=4m" "status=progress"',
+            env=env,
+        )
+        assert ok_retry.returncode == 0, ok_retry.stderr
+        assert int(dd_count_file.read_text(encoding="utf-8").strip()) == 3
+        assert "Resource busy" in ok_retry.stdout
+        assert "unmountDisk force /dev/disk5" in diskutil_log.read_text(encoding="utf-8")
+
+        # 2. Non-EBUSY I/O error fails fast on attempt 1 without retrying
+        dd_io_count = tmp_path / "dd_io_count"
+        dd_io_count.write_text("0\n", encoding="utf-8")
+        _write_exe(
+            bin_dir / "dd",
+            f"""#!/usr/bin/env bash
+c="$(cat "{dd_io_count}")"
+c=$(( c + 1 ))
+printf '%s\\n' "$c" > "{dd_io_count}"
+printf 'dd: /dev/rdisk5: Input/output error\\n' >&2
+exit 1
+""",
+        )
+        fail_io = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_flash_stream_raw "Darwin" "/dev/disk5" "/dev/rdisk5" "{img}" "4m" "of=/dev/rdisk5" "bs=4m" "status=progress"',
+            env=env,
+        )
+        assert fail_io.returncode != 0
+        assert int(dd_io_count.read_text(encoding="utf-8").strip()) == 1
+
+        # 3. Persistent Resource busy exhausts retries and prints lsof hint
+        dd_busy_count = tmp_path / "dd_busy_count"
+        dd_busy_count.write_text("0\n", encoding="utf-8")
+        _write_exe(
+            bin_dir / "dd",
+            f"""#!/usr/bin/env bash
+c="$(cat "{dd_busy_count}")"
+c=$(( c + 1 ))
+printf '%s\\n' "$c" > "{dd_busy_count}"
+printf 'dd: /dev/rdisk5: Resource busy\\n' >&2
+exit 1
+""",
+        )
+        fail_busy = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_flash_stream_raw "Darwin" "/dev/disk5" "/dev/rdisk5" "{img}" "4m" "of=/dev/rdisk5" "bs=4m" "status=progress"',
+            env=env,
+        )
+        assert fail_busy.returncode != 0
+        assert int(dd_busy_count.read_text(encoding="utf-8").strip()) == 8
+        assert "sudo lsof /dev/disk5* /dev/rdisk5*" in fail_busy.stderr
+
+    def test_darwin_gpt_fixup_skips_tail_wipe_and_mbr_uses_1m_tail_wipe(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+        trace_log = tmp_path / "trace.log"
+
+        disk_info = """   Device Identifier:         disk5
+   Device Node:               /dev/disk5
+   Device / Media Name:       SanDisk 3.2 Gen1
+   Device Location:           External
+   Removable Media:           Removable
+   Virtual:                   No
+   Protocol:                  USB
+   Disk Size:                 129.2 GB (129151008768 Bytes) (exactly 252248064 512-Byte-Units)
+   Device Block Size:         512 Bytes"""
+        _write_exe(
+            bin_dir / "diskutil",
+            f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "info" ]]; then
+    cat <<'EOF'
+{disk_info}
+EOF
+    exit 0
+fi
+printf 'diskutil %s\\n' "$*" >> "{trace_log}"
+exit 0
+""",
+        )
+        _write_exe(
+            bin_dir / "sudo",
+            f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "-v" ]]; then
+    printf 'sudo -v\\n' >> "{trace_log}"
+    exit 0
+fi
+exec "$@"
+""",
+        )
+        _write_exe(
+            bin_dir / "dd",
+            f"""#!/usr/bin/env bash
+printf 'dd %s\\n' "$*" >> "{trace_log}"
+exit 0
+""",
+        )
+        _write_exe(bin_dir / "sync", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "brew", "#!/usr/bin/env bash\nexit 1\n")
+
+        # 1. GPT board (gpt_fixup=true): sudo -v runs BEFORE unmountDisk force, and NO /dev/zero tail wipe occurs
+        boards_gpt = tmp_path / "boards_gpt"
+        titan_dir = boards_gpt / "milkv" / "titan"
+        titan_dir.mkdir(parents=True)
+        (titan_dir / "flash-usb.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (titan_dir / "media.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "board": "milkv/titan",
+                    "tag": "titan",
+                    "name": "Milk-V Titan (DP1000)",
+                    "soc": "ultrarisc/dp1000",
+                    "media": {
+                        "usb": {
+                            "mode": "raw",
+                            "script": "flash-usb.sh",
+                            "image": "titan.img",
+                            "root_part": "auto",
+                            "require_512b_sector": True,
+                            "gpt_fixup": True,
+                            "min_size_gib": 16,
+                            "max_safe_gib": 256,
+                            "min_image_mib": 1,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        gpt_img = tmp_path / "titan_gpt.img"
+        _build_synthetic_gpt_image(gpt_img, total_sectors=4096)
+
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "RVDK_BOARDS_DIR": str(boards_gpt),
+        }
+        res_gpt = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'rvdk_flash_main titan usb 5 --image "{gpt_img}" -y',
+            env=env,
+        )
+        assert res_gpt.returncode == 0, res_gpt.stderr
+        lines_gpt = trace_log.read_text(encoding="utf-8").splitlines()
+        sudo_idx = next(i for i, ln in enumerate(lines_gpt) if ln == "sudo -v")
+        unmount_idx = next(i for i, ln in enumerate(lines_gpt) if ln == "diskutil unmountDisk force /dev/disk5")
+        assert sudo_idx < unmount_idx, lines_gpt
+        assert not any("if=/dev/zero of=/dev/rdisk5" in ln for ln in lines_gpt), lines_gpt
+        assert any(f"if={gpt_img} of=/dev/rdisk5" in ln for ln in lines_gpt), lines_gpt
+
+        # 2. MBR board (gpt_fixup=false): tail wipe uses 1 MiB block size (bs=1048576 count=1) + re-unmount before stream
+        trace_log.unlink()
+        boards_mbr = tmp_path / "boards_mbr"
+        vf2_dir = boards_mbr / "starfive" / "vf2"
+        vf2_dir.mkdir(parents=True)
+        (vf2_dir / "flash-sd.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (vf2_dir / "media.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "board": "starfive/vf2",
+                    "tag": "vf2",
+                    "name": "StarFive VisionFive 2",
+                    "soc": "starfive/jh7110",
+                    "media": {
+                        "sd": {
+                            "mode": "raw",
+                            "script": "flash-sd.sh",
+                            "image": "vf2.img",
+                            "root_part": "auto",
+                            "gpt_fixup": False,
+                            "min_size_gib": 8,
+                            "max_safe_gib": 256,
+                            "min_image_mib": 1,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        mbr_img = tmp_path / "vf2_mbr.img"
+        mbr_img.write_bytes(b"\x00" * (2 * 1024 * 1024))
+
+        res_mbr = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'rvdk_flash_main vf2 sd 5 --image "{mbr_img}" -y',
+            env={**env, "RVDK_BOARDS_DIR": str(boards_mbr)},
+        )
+        assert res_mbr.returncode == 0, res_mbr.stderr
+        lines_mbr = trace_log.read_text(encoding="utf-8").splitlines()
+        tail_idx = next(
+            i for i, ln in enumerate(lines_mbr)
+            if "if=/dev/zero of=/dev/rdisk5 bs=1048576 seek=123167 count=1" in ln
+        )
+        stream_idx = next(i for i, ln in enumerate(lines_mbr) if f"if={mbr_img} of=/dev/rdisk5" in ln)
+        assert any(
+            ln == "diskutil unmountDisk force /dev/disk5" for ln in lines_mbr[tail_idx + 1 : stream_idx]
+        ), lines_mbr
+
+    def test_darwin_gpt_fixup_retries_ebusy_open(self, tmp_path: Path) -> None:
+        valid_img = tmp_path / "valid_gpt.img"
+        img_bytes = _build_synthetic_gpt_image(valid_img, total_sectors=4096)
+        target_sectors = 16384
+        target_bytes = target_sectors * 512
+        fake_disk = tmp_path / "fake_usb.bin"
+        fake_disk.write_bytes(img_bytes + (b"\x00" * (target_bytes - len(img_bytes))))
+
+        bin_dir = tmp_path / "bin"
+        _make_darwin_uname_shim(bin_dir)
+        diskutil_log = tmp_path / "diskutil.log"
+        _make_diskutil_shim(bin_dir, "", call_log=diskutil_log)
+        _write_exe(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+
+        real_python3 = shutil.which("python3") or "/usr/bin/python3"
+        py_count_file = tmp_path / "py_count"
+        py_count_file.write_text("0\n", encoding="utf-8")
+        _write_exe(
+            bin_dir / "python3",
+            f"""#!/usr/bin/env bash
+c="$(cat "{py_count_file}")"
+c=$(( c + 1 ))
+printf '%s\\n' "$c" > "{py_count_file}"
+if (( c < 3 )); then
+    exit 75
+fi
+exec "{real_python3}" "$@"
+""",
+        )
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        fix = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'_rvdk_flash_fixup_gpt_backup "Darwin" "{fake_disk}" "{fake_disk}" "{target_bytes}"',
+            env=env,
+        )
+        assert fix.returncode == 0, fix.stderr
+        assert int(py_count_file.read_text(encoding="utf-8").strip()) == 3
+        assert f"Relocated backup GPT: {fake_disk} (backup LBA {target_sectors - 1}," in fix.stdout
+        assert diskutil_log.read_text(encoding="utf-8").count(f"unmountDisk force {fake_disk}") >= 3

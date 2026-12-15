@@ -149,6 +149,106 @@ _rvdk_dev_priv() {
     fi
 }
 
+_rvdk_darwin_unmount_disk() {
+    local block_dev="$1"
+    local quiet="${2:-false}"
+    local out="" rc=0
+    if [[ "$quiet" == "true" ]]; then
+        diskutil unmountDisk force "$block_dev" >/dev/null 2>&1 \
+            || _rvdk_run_priv diskutil unmountDisk force "$block_dev" >/dev/null 2>&1 \
+            || return 1
+        return 0
+    fi
+    if out="$(diskutil unmountDisk force "$block_dev" 2>&1)"; then
+        [[ -n "$out" ]] && printf '%s\n' "$out"
+        return 0
+    fi
+    rc=$?
+    if out="$(_rvdk_run_priv diskutil unmountDisk force "$block_dev" 2>&1)"; then
+        [[ -n "$out" ]] && printf '%s\n' "$out"
+        return 0
+    fi
+    [[ -n "$out" ]] && printf '%s\n' "$out" >&2
+    return "$rc"
+}
+
+_rvdk_flash_stream_raw_once() {
+    local raw_dev="$1"
+    local image_path="$2"
+    local dd_bs="$3"
+    shift 3
+    local -a dd_pipe_args=("$@")
+
+    case "$image_path" in
+        *.zst) zstd -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
+        *.bz2) bzip2 -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
+        *.xz)  xz -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
+        *.gz)  gzip -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
+        *)     _rvdk_dev_priv "$raw_dev" dd if="$image_path" of="$raw_dev" bs="$dd_bs" status=progress ;;
+    esac
+}
+
+_rvdk_flash_stream_raw() {
+    local os_type="$1"
+    local block_dev="$2"
+    local raw_dev="$3"
+    local image_path="$4"
+    local dd_bs="$5"
+    shift 5
+    local -a dd_pipe_args=("$@")
+
+    if [[ "$os_type" != "Darwin" ]]; then
+        _rvdk_flash_stream_raw_once "$raw_dev" "$image_path" "$dd_bs" "${dd_pipe_args[@]}"
+        return $?
+    fi
+
+    _rvdk_flash_register_cleanup
+    local dd_err_log=""
+    dd_err_log="$(mktemp "${TMPDIR:-/tmp}/rvdk_dd_err.XXXXXX")"
+    _RVDK_TMPFILES+=("$dd_err_log")
+
+    local max_attempts=8 attempt=1 dd_rc=0
+    while (( attempt <= max_attempts )); do
+        : > "$dd_err_log"
+        dd_rc=0
+        {
+            _rvdk_flash_stream_raw_once "$raw_dev" "$image_path" "$dd_bs" "${dd_pipe_args[@]}" 2>&1 1>&3 \
+                | tee "$dd_err_log" >&2
+        } 3>&1 || dd_rc=$?
+
+        if (( dd_rc == 0 )); then
+            rm -f "$dd_err_log" 2>/dev/null || true
+            if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+                _rvdk_untrack_tmpfile "$dd_err_log"
+            fi
+            return 0
+        fi
+
+        if (( attempt < max_attempts )) && grep -qi "Resource busy" "$dd_err_log" 2>/dev/null; then
+            log_warn "${raw_dev} returned Resource busy (macOS DiskArbitration/FSKit probe in flight); force-unmounting ${block_dev} and retrying (${attempt}/${max_attempts})..."
+            _rvdk_darwin_unmount_disk "$block_dev" "true" || true
+            sleep 0.5
+            attempt=$(( attempt + 1 ))
+            continue
+        fi
+
+        if grep -qi "Resource busy" "$dd_err_log" 2>/dev/null; then
+            rm -f "$dd_err_log" 2>/dev/null || true
+            if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+                _rvdk_untrack_tmpfile "$dd_err_log"
+            fi
+            log_fatal "${raw_dev} remained Resource busy after ${max_attempts} attempts. Inspect open handles with: sudo lsof ${block_dev}* ${raw_dev}* (close Disk Utility, Finder windows, or VM USB passthrough)."
+        fi
+
+        rm -f "$dd_err_log" 2>/dev/null || true
+        if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+            _rvdk_untrack_tmpfile "$dd_err_log"
+        fi
+        return "$dd_rc"
+    done
+    return "$dd_rc"
+}
+
 _RVDK_FLASH_TMP_MNT="${_RVDK_FLASH_TMP_MNT:-}"
 _RVDK_FLASH_PART_FILE="${_RVDK_FLASH_PART_FILE:-}"
 _RVDK_FLASH_BOOT0_SYS="${_RVDK_FLASH_BOOT0_SYS:-}"
@@ -689,12 +789,16 @@ _rvdk_flash_fixup_gpt_backup() {
     fi
 
     if [[ "$os_type" == "Darwin" ]]; then
-        diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+        _rvdk_darwin_unmount_disk "$block_dev" "true" || true
     fi
 
-    local fix_out="" fix_rc=0
-    fix_out="$(_rvdk_dev_priv "$raw_dev" python3 - "$raw_dev" "$disk_bytes" <<'PY'
-import os, struct, sys, zlib
+    local fix_out="" fix_rc=0 fix_attempt=1 fix_max_attempts=1
+    [[ "$os_type" == "Darwin" ]] && fix_max_attempts=8
+    while (( fix_attempt <= fix_max_attempts )); do
+        fix_out=""
+        fix_rc=0
+        fix_out="$(_rvdk_dev_priv "$raw_dev" python3 - "$raw_dev" "$disk_bytes" <<'PY'
+import errno, os, struct, sys, zlib
 
 dev_path = sys.argv[1]
 disk_bytes = int(sys.argv[2])
@@ -725,7 +829,12 @@ def write_at(fd: int, offset: int, data: bytes) -> None:
 def calc_header_crc(hdr: bytes, hdr_size: int) -> int:
     return zlib.crc32(hdr[:16] + b"\x00\x00\x00\x00" + hdr[20:hdr_size]) & 0xFFFFFFFF
 
-fd = os.open(dev_path, os.O_RDWR)
+try:
+    fd = os.open(dev_path, os.O_RDWR)
+except OSError as exc:
+    if exc.errno == errno.EBUSY:
+        sys.exit(75)
+    raise
 try:
     pri_sector = read_at(fd, SECTOR, SECTOR)
     if pri_sector[0:8] != b"EFI PART":
@@ -804,6 +913,14 @@ finally:
     os.close(fd)
 PY
 )" || fix_rc=$?
+        if (( fix_rc == 75 && fix_attempt < fix_max_attempts )); then
+            _rvdk_darwin_unmount_disk "$block_dev" "true" || true
+            sleep 0.5
+            fix_attempt=$(( fix_attempt + 1 ))
+            continue
+        fi
+        break
+    done
 
     if (( fix_rc != 0 )); then
         log_warn "GPT backup header relocation failed on ${raw_dev} (rc=${fix_rc}); verify partition table before boot."
@@ -815,7 +932,7 @@ PY
             local bak_lba usable_lba
             read -r _ bak_lba usable_lba <<< "$fix_out"
             if [[ "$os_type" == "Darwin" ]]; then
-                diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+                _rvdk_darwin_unmount_disk "$block_dev" "true" || true
             else
                 _rvdk_run_priv partprobe "$block_dev" 2>/dev/null || _rvdk_run_priv blockdev --rereadpt "$block_dev" 2>/dev/null || true
                 _rvdk_udev_settle
@@ -1404,7 +1521,7 @@ _rvdk_seed_cidata_unexpire() {
     done
 
     if [[ "$os_type" == "Darwin" ]]; then
-        diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+        _rvdk_darwin_unmount_disk "$block_dev" "true" || true
     fi
     return 0
 }
@@ -2087,7 +2204,7 @@ _rvdk_flash_postprocess_raw() {
         local slices=()
         local s_cand
         for _ in 1 2 3 4 5 6; do
-            diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+            _rvdk_darwin_unmount_disk "$block_dev" "true" || true
             slices=()
             for s_cand in "${block_dev}"s[0-9]*; do
                 [[ -e "$s_cand" ]] && slices+=("$s_cand")
@@ -2107,7 +2224,7 @@ _rvdk_flash_postprocess_raw() {
             return 0
         fi
 
-        diskutil unmountDisk "$block_dev" >/dev/null 2>&1 || true
+        _rvdk_darwin_unmount_disk "$block_dev" "true" || true
         _rvdk_harden_ext4_superblock "$tune2fs_bin" "$e2fsck_bin" "$debugfs_bin" "$root_slice"
 
         if [[ -n "$root_label" && -x "$e2label_bin" ]]; then
@@ -3601,11 +3718,37 @@ PY
         [[ "$need_sudo" == "true" ]] && sudo -v
         if [[ "$os_type" == "Darwin" ]]; then
             log_info "Unmounting ${block_dev} and building U-Boot ext4 filesystem (${fs_label})..."
-            diskutil unmountDisk "$block_dev"
-            _rvdk_dev_priv "$raw_dev" "$mkfs_ext4" -F -b 4096 -L "$fs_label" \
-                -O ^metadata_csum_seed,^orphan_file \
-                -d "$stage_dir" \
-                "$raw_dev"
+            _rvdk_darwin_unmount_disk "$block_dev"
+            _rvdk_flash_register_cleanup
+            local mkfs_err_log="" mkfs_attempt=1 mkfs_max=8 mkfs_rc=0
+            mkfs_err_log="$(mktemp "${TMPDIR:-/tmp}/rvdk_mkfs_err.XXXXXX")"
+            _RVDK_TMPFILES+=("$mkfs_err_log")
+            while (( mkfs_attempt <= mkfs_max )); do
+                : > "$mkfs_err_log"
+                mkfs_rc=0
+                {
+                    _rvdk_dev_priv "$raw_dev" "$mkfs_ext4" -F -b 4096 -L "$fs_label" \
+                        -O ^metadata_csum_seed,^orphan_file \
+                        -d "$stage_dir" \
+                        "$raw_dev" 2>&1 1>&3 | tee "$mkfs_err_log" >&2
+                } 3>&1 || mkfs_rc=$?
+                if (( mkfs_rc == 0 )); then
+                    break
+                fi
+                if (( mkfs_attempt < mkfs_max )) && grep -qi "Resource busy" "$mkfs_err_log" 2>/dev/null; then
+                    log_warn "${raw_dev} returned Resource busy (macOS DiskArbitration/FSKit probe in flight); force-unmounting ${block_dev} and retrying (${mkfs_attempt}/${mkfs_max})..."
+                    _rvdk_darwin_unmount_disk "$block_dev" "true" || true
+                    sleep 0.5
+                    mkfs_attempt=$(( mkfs_attempt + 1 ))
+                    continue
+                fi
+                break
+            done
+            rm -f "$mkfs_err_log" 2>/dev/null || true
+            if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+                _rvdk_untrack_tmpfile "$mkfs_err_log"
+            fi
+            (( mkfs_rc == 0 )) || return "$mkfs_rc"
             sync
             diskutil eject "$block_dev"
         else
@@ -3626,23 +3769,40 @@ PY
             _rvdk_run_priv eject "$block_dev" 2>/dev/null || true
         fi
     elif [[ "$flash_mode" == "raw" ]]; then
+        [[ "$need_sudo" == "true" ]] && sudo -v
+
         if [[ "$os_type" == "Darwin" ]]; then
             log_info "Unmounting ${block_dev} via diskutil..."
-            diskutil unmountDisk "$block_dev"
+            _rvdk_darwin_unmount_disk "$block_dev"
         else
             log_info "Unmounting active partitions on ${block_dev}..."
             _rvdk_flash_unmount_dev_children "$block_dev" "true"
         fi
 
-        [[ "$need_sudo" == "true" ]] && sudo -v
-
-        # Clear stale backup GPT header at the tail of reused media so MBR first-boot resize expands cleanly
+        # Clear stale backup GPT header at the tail of reused media so MBR first-boot resize expands cleanly.
+        # Skip when gpt_fixup=true because _rvdk_flash_fixup_gpt_backup rewrites the tail backup GPT after
+        # streaming (and on macOS a separate write+close on /dev/rdiskN triggers an IOKit/FSKit reprobe).
         if [[ "$os_type" != "Darwin" ]] && command -v wipefs >/dev/null 2>&1; then
             _rvdk_run_priv wipefs -af "$block_dev" >/dev/null 2>&1 || true
         fi
-        if (( disk_bytes >= 4194304 && disk_bytes % 512 == 0 )); then
-            local tail_seek=$(( (disk_bytes / 512) - 2048 ))
-            _rvdk_dev_priv "$raw_dev" dd if=/dev/zero of="$raw_dev" bs=512 seek="$tail_seek" count=2048 status=none 2>/dev/null || true
+        if [[ "$gpt_fixup" != "true" ]] && (( disk_bytes >= 4194304 && disk_bytes % 512 == 0 )); then
+            local tail_bs=512 tail_count=2048 tail_seek=0
+            if (( disk_bytes % 1048576 == 0 )); then
+                tail_bs=1048576
+                tail_count=1
+            elif (( disk_bytes % 65536 == 0 )); then
+                tail_bs=65536
+                tail_count=16
+            elif (( disk_bytes % 4096 == 0 )); then
+                tail_bs=4096
+                tail_count=256
+            fi
+            tail_seek=$(( (disk_bytes / tail_bs) - tail_count ))
+            _rvdk_dev_priv "$raw_dev" dd if=/dev/zero of="$raw_dev" bs="$tail_bs" seek="$tail_seek" count="$tail_count" status=none 2>/dev/null || true
+            if [[ "$os_type" == "Darwin" ]]; then
+                sleep 0.5
+                _rvdk_darwin_unmount_disk "$block_dev" "true" || true
+            fi
         fi
 
         local dd_bs="4M"
@@ -3653,13 +3813,7 @@ PY
         fi
 
         log_info "Streaming image to ${raw_dev} (bs=${dd_bs})..."
-        case "$image_path" in
-            *.zst) zstd -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
-            *.bz2) bzip2 -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
-            *.xz)  xz -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
-            *.gz)  gzip -dc "$image_path" | _rvdk_dev_priv "$raw_dev" dd "${dd_pipe_args[@]}" ;;
-            *)     _rvdk_dev_priv "$raw_dev" dd if="$image_path" of="$raw_dev" bs="$dd_bs" status=progress ;;
-        esac
+        _rvdk_flash_stream_raw "$os_type" "$block_dev" "$raw_dev" "$image_path" "$dd_bs" "${dd_pipe_args[@]}"
 
         log_info "Flushing write buffers (sync)..."
         sync
