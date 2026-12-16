@@ -799,6 +799,42 @@ rvdk_flash_main p4 sd --stage-only "{stage_dir}" --tune iot
             == f"--root-label RVDK_P4_SD --tune iot --stage-dir {stage_dir} --stage-only"
         )
 
+    def test_sd_bootstrap_flags_fail_fast_on_raw_and_uboot_ext4_flashers(self, tmp_path: Path) -> None:
+        """--hostname, --tune, --stage-dir, and --stage-only must fail fast on non-sd_bootstrap manifests."""
+        stage_dir = tmp_path / "stage"
+        cases = [
+            ("vf2", "sd", ["--hostname", "node-01"]),
+            ("vf2", "sd", ["--hostname=node-01"]),
+            ("vf2", "sd", ["--tune", "iot"]),
+            ("p550", "usb", ["--hostname", "node-01"]),
+            ("p550", "usb", ["--stage-dir", str(stage_dir)]),
+            ("p550", "usb", ["--stage-only"]),
+        ]
+        for board, medium, extra_flags in cases:
+            flags_str = " ".join(f'"{f}"' for f in extra_flags)
+            script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/flash.sh"
+rvdk_flash_main {board} {medium} 4 {flags_str} --dry-run
+"""
+            proc = _run_bash(script)
+            assert proc.returncode != 0, f"expected failure for {board} {medium} {extra_flags}"
+            assert "only supported for 'sd_bootstrap' media manifests" in proc.stderr, proc.stderr
+
+    def test_sd_bootstrap_hostname_equals_syntax_forwarded(self, tmp_path: Path) -> None:
+        boards_dir, spy_log = self._make_p4_boards_dir(tmp_path)
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/flash.sh"
+rvdk_flash_main p4 sd /dev/disk4 --hostname=sensor-02 --dry-run
+"""
+        proc = _run_bash(script, env={"RVDK_BOARDS_DIR": str(boards_dir)})
+        assert proc.returncode == 0, proc.stderr
+        assert (
+            spy_log.read_text(encoding="utf-8").strip()
+            == "--device /dev/disk4 --root-label RVDK_P4_SD --hostname sensor-02 --dry-run"
+        )
+
     def test_min_image_mib_enforces_custom_threshold_and_default_100mib(self, tmp_path: Path) -> None:
         bin_dir = tmp_path / "bin"
         _make_darwin_uname_shim(bin_dir)

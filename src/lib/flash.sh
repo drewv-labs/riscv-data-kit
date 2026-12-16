@@ -3101,6 +3101,7 @@ rvdk_flash_main() {
             --ssh-user)              [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; cli_ssh_user="${2:-}"; shift 2 ;;
             --ssh-user=*)            cli_ssh_user="${1#*=}"; [[ -z "$cli_ssh_user" ]] && log_fatal "Option '--ssh-user=' requires an argument."; shift ;;
             --hostname)              [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; bootstrap_hostname="${2:-}"; shift 2 ;;
+            --hostname=*)            bootstrap_hostname="${1#*=}"; [[ -z "$bootstrap_hostname" ]] && log_fatal "Option '--hostname=' requires an argument."; shift ;;
             -t|--tune)               [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; bootstrap_tune="${2:-}"; shift 2 ;;
             --tune=*)                bootstrap_tune="${1#*=}"; [[ -z "$bootstrap_tune" ]] && log_fatal "Option '--tune=' requires an argument."; shift ;;
             --stage-dir)             [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; bootstrap_stage_dir="${2:-}"; shift 2 ;;
@@ -3291,8 +3292,8 @@ PY
         return 0
     fi
 
-    if [[ "${RVDK_FLASH_FORCE_RAW:-0}" != "1" ]] && [[ -n "$bootstrap_tune" || -n "$bootstrap_stage_dir" || "$bootstrap_stage_only" == "true" ]]; then
-        log_fatal "--tune, --stage-dir, and --stage-only are only supported for 'sd_bootstrap' media manifests."
+    if [[ "${RVDK_FLASH_FORCE_RAW:-0}" != "1" ]] && [[ -n "$bootstrap_hostname" || -n "$bootstrap_tune" || -n "$bootstrap_stage_dir" || "$bootstrap_stage_only" == "true" ]]; then
+        log_fatal "--hostname, --tune, --stage-dir, and --stage-only are only supported for 'sd_bootstrap' media manifests."
     fi
 
     if [[ -z "$target_arg" ]]; then
