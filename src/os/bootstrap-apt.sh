@@ -762,6 +762,14 @@ Pin-Priority: -10"
 
     if [[ ${#purge_list[@]} -gt 0 ]]; then
         rvdk_prog 74 "Purging ${_DISTRO_TITLE} desktop GUI packages..."
+        # Pin openssh-server as manually installed before removing ubuntu-server/desktop
+        # meta-packages so apt-get autoremove --purge can never reap SSH access.
+        if command -v apt-mark >/dev/null 2>&1; then
+            _ssh_pkg_status="$(dpkg-query -W -f='${Status}\n' openssh-server 2>/dev/null || true)"
+            if [[ "$_ssh_pkg_status" == "install ok installed" ]]; then
+                apt-mark manual openssh-server >/dev/null 2>&1 || true
+            fi
+        fi
         apt-get purge "${APT_FLAGS[@]}" "${purge_list[@]}"
         apt-get autoremove "${APT_FLAGS[@]}" --purge
         apt-get clean

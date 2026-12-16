@@ -768,8 +768,19 @@ for pkg in "${CANDIDATE_PURGE_PKGS[@]}"; do
     fi
 done
 
+_deeptune_pin_openssh_manual() {
+    if command -v apt-mark >/dev/null 2>&1; then
+        local _ssh_status=""
+        _ssh_status="$(dpkg-query -W -f='${Status}\n' openssh-server 2>/dev/null || true)"
+        if [[ "$_ssh_status" == "install ok installed" ]]; then
+            apt-mark manual openssh-server >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
 if [[ ${#INSTALLED_BLOAT[@]} -gt 0 ]]; then
     log_info "Purging ${#INSTALLED_BLOAT[@]} workstation/printer/SAN bloat packages + orphaned dependencies..."
+    _deeptune_pin_openssh_manual
     apt-get purge "${APT_FLAGS[@]}" "${INSTALLED_BLOAT[@]}"
     apt-get autoremove "${APT_FLAGS[@]}" --purge
     apt-get clean
@@ -777,6 +788,7 @@ if [[ ${#INSTALLED_BLOAT[@]} -gt 0 ]]; then
     log_ok "Purged bloat packages & orphaned dependencies: ${INSTALLED_BLOAT[*]}"
 elif apt-get -s autoremove 2>/dev/null | grep -q '^Remv '; then
     log_info "Purging orphaned auto-installed packages left by prior bloat removal..."
+    _deeptune_pin_openssh_manual
     apt-get autoremove "${APT_FLAGS[@]}" --purge
     apt-get clean
     log_ok "Purged orphaned auto-installed dependency packages"
