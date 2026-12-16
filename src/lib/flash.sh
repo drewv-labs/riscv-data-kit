@@ -76,12 +76,26 @@ _rvdk_find_7z_bin() {
 _rvdk_require_7z() {
     local os_type="$1"
     local label="${2:-7z archive}"
-    if ! _rvdk_find_7z_bin >/dev/null 2>&1; then
-        if [[ "$os_type" == "Darwin" ]]; then
-            log_fatal "Missing 7-Zip ('7zz'/'7za'/'7z') required to extract ${label}. Run: brew install sevenzip"
-        else
-            log_fatal "Missing 7-Zip ('7zz'/'7za'/'7z') required to extract ${label}. Run: sudo apt-get install 7zip (or p7zip-full)"
+    if _rvdk_find_7z_bin >/dev/null 2>&1; then
+        return 0
+    fi
+    if [[ "$os_type" != "Darwin" && "${DRY_RUN:-false}" != "true" ]] \
+       && command -v apt-get >/dev/null 2>&1 \
+       && { [[ "${EUID:-$(id -u)}" -eq 0 ]] || command -v sudo >/dev/null 2>&1; }; then
+        log_info "7-Zip ('7zz'/'7za'/'7z') not found; installing '7zip' via apt-get..."
+        _rvdk_run_priv apt-get -o Acquire::Check-Valid-Until=false -o DPkg::Lock::Timeout=120 update -qq || true
+        if _rvdk_run_priv env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y 7zip \
+           || _rvdk_run_priv env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y p7zip-full; then
+            if _rvdk_find_7z_bin >/dev/null 2>&1; then
+                log_ok "Installed 7-Zip ($(basename "$(_rvdk_find_7z_bin)"))"
+                return 0
+            fi
         fi
+    fi
+    if [[ "$os_type" == "Darwin" ]]; then
+        log_fatal "Missing 7-Zip ('7zz'/'7za'/'7z') required to extract ${label}. Run: brew install sevenzip"
+    else
+        log_fatal "Missing 7-Zip ('7zz'/'7za'/'7z') required to extract ${label}. Run: sudo apt-get install 7zip (or p7zip-full)"
     fi
 }
 

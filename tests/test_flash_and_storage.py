@@ -4979,3 +4979,58 @@ exit 0
         assert res.returncode == 0, res.stderr
         assert f"Verifying ext4 rootfs ({fake_slice})..." in res.stdout
         assert e2fsck_log.read_text(encoding="utf-8").strip() == f"-p {fake_slice}"
+
+    def test_require_7z_auto_installs_7zip_via_apt_on_linux(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        apt_log = tmp_path / "apt.log"
+        # Minimal isolated PATH containing only our mocks + core utilities (no host 7zz/7za/7z)
+        _write_exe(
+            bin_dir / "sudo",
+            '#!/usr/bin/env bash\nexec "$@"\n',
+        )
+        _write_exe(
+            bin_dir / "apt-get",
+            f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{apt_log}"
+if [[ "$*" == *"install -y 7zip"* ]]; then
+    cat > "{bin_dir}/7zz" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+    chmod +x "{bin_dir}/7zz"
+fi
+exit 0
+""",
+        )
+        # Ensure we use a clean PATH without any Homebrew/system 7z binary
+        clean_path = f"{bin_dir}:/usr/bin:/bin"
+        res_ok = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'PATH="{clean_path}"; '
+            f'_rvdk_require_7z "Linux" "ubuntu-24.04-titan.img.7z.001"',
+            env={"PATH": clean_path},
+        )
+        assert res_ok.returncode == 0, res_ok.stderr
+        assert "Installed 7-Zip (7zz)" in res_ok.stdout
+        apt_calls = apt_log.read_text(encoding="utf-8")
+        assert "install -y 7zip" in apt_calls
+
+        # When apt-get fails, _rvdk_require_7z still fails cleanly with manual instructions
+        (bin_dir / "7zz").unlink()
+        apt_log.unlink()
+        _write_exe(
+            bin_dir / "apt-get",
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{apt_log}"\nexit 1\n',
+        )
+        res_fail = _run_bash(
+            f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
+            f'PATH="{clean_path}"; '
+            f'_rvdk_require_7z "Linux" "ubuntu-24.04-titan.img.7z.001"',
+            env={"PATH": clean_path},
+        )
+        assert res_fail.returncode != 0
+        assert "sudo apt-get install 7zip (or p7zip-full)" in res_fail.stderr
+        apt_fail_calls = apt_log.read_text(encoding="utf-8")
+        assert "install -y 7zip" in apt_fail_calls
+        assert "install -y p7zip-full" in apt_fail_calls
