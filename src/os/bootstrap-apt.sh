@@ -806,6 +806,15 @@ if ! command -v sudo >/dev/null 2>&1; then
     log_ok "Installed 'sudo'"
 fi
 
+if ! command -v btop >/dev/null 2>&1; then
+    log_info "Installing 'btop' live system monitor..."
+    if rvdk_apt_ensure btop; then
+        log_ok "Installed 'btop' (run 'btop' in another session to monitor forge progress)"
+    else
+        log_warn "Unable to install optional 'btop' package from configured APT repositories; continuing"
+    fi
+fi
+
 # Ensure batteryless RISC-V SBCs run persistent NTP pointed at US-first pools
 if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
     TIMESYNCD_DROPIN_FILE="/etc/systemd/timesyncd.conf.d/10-rvdk-ntp.conf"
