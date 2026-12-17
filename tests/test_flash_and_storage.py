@@ -5039,11 +5039,19 @@ fi
 exit 0
 """,
         )
-        # Ensure we use a clean PATH without any Homebrew/system 7z binary
-        clean_path = f"{bin_dir}:/usr/bin:/bin"
+        # Build a hermetic PATH containing only our mocks + explicit POSIX utilities
+        # (never raw /usr/bin, which ships preinstalled 7z/7za/7zz on Ubuntu CI runners).
+        sys_bin = tmp_path / "sys_bin"
+        sys_bin.mkdir()
+        (sys_bin / "bash").symlink_to(BASH_BIN)
+        for tool in ("env", "basename", "dirname", "cat", "chmod", "id", "uname", "tr", "awk", "sed", "grep"):
+            resolved = shutil.which(tool)
+            assert resolved is not None, f"Required POSIX utility missing from host PATH: {tool}"
+            (sys_bin / tool).symlink_to(resolved)
+        clean_path = f"{bin_dir}:{sys_bin}"
         res_ok = _run_bash(
             f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
-            f'PATH="{clean_path}"; '
+            f'export PATH="{clean_path}"; hash -r; '
             f'_rvdk_require_7z "Linux" "ubuntu-24.04-titan.img.7z.001"',
             env={"PATH": clean_path},
         )
@@ -5061,7 +5069,7 @@ exit 0
         )
         res_fail = _run_bash(
             f'set -Eeuo pipefail; source "{REPO_ROOT}/src/lib/flash.sh"; '
-            f'PATH="{clean_path}"; '
+            f'export PATH="{clean_path}"; hash -r; '
             f'_rvdk_require_7z "Linux" "ubuntu-24.04-titan.img.7z.001"',
             env={"PATH": clean_path},
         )

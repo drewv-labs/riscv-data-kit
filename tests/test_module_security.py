@@ -2217,9 +2217,42 @@ rvdk_bsp_persist_wired_nic "jh7110" end0 eth0
             .replace(" /lib/netplan", f" {root_dir}/lib/netplan")
             .replace("/etc/", f"{root_dir}/etc/")
             .replace("/run/systemd/system", f"{root_dir}/run/systemd/system")
+            .replace(
+                "rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /usr/lib/snapd /root/snap /home/*/snap",
+                f"rm -rf {root_dir}/snap {root_dir}/var/snap {root_dir}/var/lib/snapd "
+                f"{root_dir}/var/cache/snapd {root_dir}/usr/lib/snapd {root_dir}/root/snap {root_dir}/home/*/snap",
+            )
         )
+        assert "rm -rf /snap " not in debloat_fn
 
-        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        # Hermetic PATH excluding host `snap` (present in /usr/bin on Ubuntu CI runners)
+        sys_bin = tmp_path / "sys_bin"
+        sys_bin.mkdir()
+        (sys_bin / "bash").symlink_to(BASH_BIN)
+        for tool in (
+            "env",
+            "basename",
+            "dirname",
+            "mkdir",
+            "mktemp",
+            "cat",
+            "chmod",
+            "chown",
+            "mv",
+            "rm",
+            "grep",
+            "cmp",
+            "id",
+            "uname",
+            "tr",
+            "awk",
+            "sed",
+        ):
+            resolved = shutil.which(tool)
+            assert resolved is not None, f"Required POSIX utility missing from host PATH: {tool}"
+            (sys_bin / tool).symlink_to(resolved)
+
+        env = {"PATH": f"{bin_dir}:{sys_bin}"}
         script = f"""
 set -Eeuo pipefail
 source "{REPO_ROOT}/src/lib/common.sh"
