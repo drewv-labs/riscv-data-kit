@@ -87,8 +87,34 @@ rvdk_bsp_backup_boot_configs() {
     done
 }
 
+# Returns 0 when the NIC lacks a burned-in permanent hardware MAC address
+# (e.g., UltraRISC UR-DP1000 stmmaceth reports `Permanent address: not set`
+# while udev 99-default.link assigns a synthetic MAC with addr_assign_type=3).
+# Netplan `match: macaddress:` compiles to `PermanentMACAddress=...`, which
+# never matches such interfaces under systemd-networkd.
+_rvdk_nic_lacks_permanent_mac() {
+    local nic="$1"
+    if command -v ethtool >/dev/null 2>&1; then
+        local out="" perm=""
+        out="$(ethtool -P "$nic" 2>/dev/null || true)"
+        if [[ -n "$out" ]]; then
+            perm="$(awk '{print tolower($NF)}' <<< "$out")"
+            if [[ "$perm" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && "$perm" != "00:00:00:00:00:00" ]]; then
+                return 1
+            fi
+            return 0
+        fi
+    fi
+    local assign_type=""
+    assign_type="$(cat "/sys/class/net/${nic}/addr_assign_type" 2>/dev/null || true)"
+    [[ -n "$assign_type" && "$assign_type" != "0" ]]
+}
+
 # Persist a fallback DHCP config ONLY when the node has no active network manager /
 # default route ownership, preventing mid-SSH static IP drops during `netplan apply`.
+# Exception: when stock cloud-init `/etc/netplan/50-cloud-init.yaml` pins `match: macaddress:`
+# on a NIC with no permanent hardware MAC, replace it with a name-matched systemd-networkd
+# stanza (using `netplan generate` if an active default route exists so SSH is never dropped).
 rvdk_bsp_persist_wired_nic() {
     local prefix="$1"
     shift || true
@@ -120,6 +146,39 @@ rvdk_bsp_persist_wired_nic() {
     fi
 
     if command -v netplan >/dev/null 2>&1 && [[ -d /etc/netplan ]]; then
+        local ci_np="/etc/netplan/50-cloud-init.yaml"
+        if [[ -f "$ci_np" ]] \
+           && grep -qE '^[[:space:]]*macaddress:' "$ci_np" 2>/dev/null \
+           && ! grep -qE '^[[:space:]]*(addresses|routes):' "$ci_np" 2>/dev/null \
+           && _rvdk_nic_lacks_permanent_mac "$target_nic"; then
+            rvdk_bsp_backup_boot_configs "$ci_np"
+            mkdir -p /etc/cloud/cloud.cfg.d
+            printf 'network: {config: disabled}\n' | rvdk_atomic_write "/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg" 0644
+            rm -f "$ci_np"
+            local np_file="/etc/netplan/01-${prefix}-${target_nic}.yaml"
+            cat <<EOF | rvdk_atomic_write "$np_file" 0600
+network:
+  version: 2
+  ethernets:
+    ${target_nic}:
+      renderer: networkd
+      dhcp4: true
+      dhcp-identifier: mac
+      optional: true
+EOF
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl enable systemd-networkd.service >/dev/null 2>&1 || true
+            fi
+            if ip -4 route show default 2>/dev/null | grep -q "dev ${target_nic}"; then
+                netplan generate >/dev/null 2>&1 || true
+                log_ok "Replaced broken MAC-matched ${ci_np} with name-matched systemd-networkd DHCP for ${target_nic} in ${np_file} (takes effect on reboot; active SSH preserved)"
+            else
+                netplan apply
+                log_ok "Replaced broken MAC-matched ${ci_np} with name-matched systemd-networkd DHCP for ${target_nic} in ${np_file}"
+            fi
+            return 0
+        fi
+
         # Never overwrite or re-apply Netplan if any existing YAML or NetworkManager already governs networking
         if grep -rqE "(${target_nic}|NetworkManager|ethernets:|macaddress:)" /etc/netplan/ 2>/dev/null; then
             log_skip "Netplan configuration already present in /etc/netplan/; preserving active network state"

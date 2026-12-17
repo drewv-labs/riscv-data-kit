@@ -762,6 +762,13 @@ Pin-Priority: -10"
 
     if [[ ${#purge_list[@]} -gt 0 ]]; then
         rvdk_prog 74 "Purging ${_DISTRO_TITLE} desktop GUI packages..."
+        # Snapshot whether desktop packages (e.g. ubuntu-settings) provided a
+        # library-level `renderer: NetworkManager` Netplan rule so removing GUI
+        # bloat cannot silently strand Ethernet interfaces as unmanaged on reboot.
+        local _had_nm_lib_netplan="false"
+        if grep -rqE '^[[:space:]]*renderer:[[:space:]]*NetworkManager([[:space:]]|$)' /usr/lib/netplan /lib/netplan 2>/dev/null; then
+            _had_nm_lib_netplan="true"
+        fi
         # Pin openssh-server as manually installed before removing ubuntu-server/desktop
         # meta-packages so apt-get autoremove --purge can never reap SSH access.
         if command -v apt-mark >/dev/null 2>&1; then
@@ -773,6 +780,22 @@ Pin-Priority: -10"
         apt-get purge "${APT_FLAGS[@]}" "${purge_list[@]}"
         apt-get autoremove "${APT_FLAGS[@]}" --purge
         apt-get clean
+        if [[ "$_had_nm_lib_netplan" == "true" ]] \
+           && command -v netplan >/dev/null 2>&1 \
+           && [[ -d /etc/netplan ]] \
+           && command -v systemctl >/dev/null 2>&1 \
+           && systemctl is-active --quiet NetworkManager.service 2>/dev/null \
+           && ! grep -rqE '^[[:space:]]*renderer:[[:space:]]*NetworkManager([[:space:]]|$)' /usr/lib/netplan /lib/netplan /etc/netplan 2>/dev/null; then
+            cat <<'EOF' | rvdk_atomic_write "/etc/netplan/01-rvdk-network-manager-all.yaml" 0600
+# Preserved by RVDK after desktop package removal so NetworkManager keeps
+# managing wired NICs across reboots when ubuntu-settings is purged.
+network:
+  version: 2
+  renderer: NetworkManager
+EOF
+            netplan generate >/dev/null 2>&1 || true
+            log_ok "Preserved NetworkManager Netplan renderer in /etc/netplan/01-rvdk-network-manager-all.yaml"
+        fi
         log_ok "Purged ${_DISTRO_TITLE} GUI & background daemon bloat: ${purge_list[*]}"
     else
         log_skip "${_DISTRO_TITLE} desktop GUI & background bloat already absent"

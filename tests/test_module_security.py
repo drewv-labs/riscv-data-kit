@@ -2035,3 +2035,204 @@ TMPDIR="{remote_tmp}" eval "$cmd"
             check=False,
         )
         assert p_inj.returncode != 0
+
+
+class TestTitanNetplanPersistenceAndDebloatGuard:
+    """Regression tests for headless debloat Netplan preservation and
+    synthetic-MAC (`Permanent address: not set`) cloud-init remediation."""
+
+    def test_bsp_replaces_cloud_init_mac_match_when_nic_lacks_permanent_mac(self, tmp_path: Path) -> None:
+        fake_root = tmp_path / "root"
+        (fake_root / "etc" / "netplan").mkdir(parents=True)
+        (fake_root / "etc" / "cloud" / "cloud.cfg.d").mkdir(parents=True)
+        (fake_root / "var" / "lib" / "rvdk" / "backups").mkdir(parents=True)
+        ci_yaml = fake_root / "etc" / "netplan" / "50-cloud-init.yaml"
+        ci_yaml.write_text(
+            "network:\n"
+            "  version: 2\n"
+            "  ethernets:\n"
+            "    eth0:\n"
+            "      match:\n"
+            '        macaddress: "ee:9e:82:f2:81:50"\n'
+            "      dhcp4: true\n"
+            '      set-name: "eth0"\n',
+            encoding="utf-8",
+        )
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        netplan_log = tmp_path / "netplan.log"
+        systemctl_log = tmp_path / "systemctl.log"
+        _write_exe(
+            bin_dir / "ip",
+            '#!/usr/bin/env bash\n'
+            'if [[ "$*" == *"link show eth0"* ]]; then exit 0; fi\n'
+            'if [[ "$*" == *"route show default"* ]]; then echo "default via 192.0.2.1 dev eth0"; exit 0; fi\n'
+            'exit 1\n',
+        )
+        _write_exe(
+            bin_dir / "ethtool",
+            '#!/usr/bin/env bash\n'
+            'echo "Permanent address: not set"\n',
+        )
+        _write_exe(
+            bin_dir / "netplan",
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{netplan_log}"\nexit 0\n',
+        )
+        _write_exe(
+            bin_dir / "systemctl",
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{systemctl_log}"\nexit 0\n',
+        )
+
+        bsp_src = (REPO_ROOT / "src" / "lib" / "bsp.sh").read_text(encoding="utf-8")
+        bsp_patched = (
+            bsp_src.replace("/etc/netplan", str(fake_root / "etc" / "netplan"))
+            .replace("/etc/cloud", str(fake_root / "etc" / "cloud"))
+            .replace("/etc/openwrt_release", str(fake_root / "etc" / "openwrt_release"))
+            .replace("/var/lib/rvdk/backups", str(fake_root / "var" / "lib" / "rvdk" / "backups"))
+        )
+        bsp_file = tmp_path / "bsp_patched.sh"
+        bsp_file.write_text(bsp_patched, encoding="utf-8")
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{bsp_file}"
+rvdk_bsp_persist_wired_nic "dp1000" enp1s0 end0 eth0
+"""
+        p1 = _run_bash(script, env=env)
+        assert p1.returncode == 0, f"stdout={p1.stdout}\nstderr={p1.stderr}"
+        assert not ci_yaml.exists(), "50-cloud-init.yaml must be removed so Netplan does not merge match: macaddress:"
+        np_out = fake_root / "etc" / "netplan" / "01-dp1000-eth0.yaml"
+        assert np_out.is_file()
+        np_text = np_out.read_text(encoding="utf-8")
+        assert "renderer: networkd" in np_text
+        assert "dhcp4: true" in np_text
+        assert "dhcp-identifier: mac" in np_text
+        assert "macaddress:" not in np_text
+        assert (fake_root / "etc" / "cloud" / "cloud.cfg.d" / "99-disable-network-config.cfg").read_text(
+            encoding="utf-8"
+        ).strip() == "network: {config: disabled}"
+        assert netplan_log.read_text(encoding="utf-8").splitlines() == ["generate"]
+        assert "enable systemd-networkd.service" in systemctl_log.read_text(encoding="utf-8")
+
+        # Pass 2 must be idempotent [SKIP]
+        p2 = _run_bash(script, env=env)
+        assert p2.returncode == 0, f"stdout={p2.stdout}\nstderr={p2.stderr}"
+        assert "[SKIP]" in p2.stdout
+        assert netplan_log.read_text(encoding="utf-8").splitlines() == ["generate"]
+
+    def test_bsp_preserves_cloud_init_when_nic_has_real_permanent_mac(self, tmp_path: Path) -> None:
+        fake_root = tmp_path / "root"
+        (fake_root / "etc" / "netplan").mkdir(parents=True)
+        ci_yaml = fake_root / "etc" / "netplan" / "50-cloud-init.yaml"
+        ci_yaml.write_text(
+            "network:\n"
+            "  version: 2\n"
+            "  ethernets:\n"
+            "    end0:\n"
+            "      match:\n"
+            '        macaddress: "6c:cf:39:00:12:34"\n'
+            "      dhcp4: true\n",
+            encoding="utf-8",
+        )
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        _write_exe(
+            bin_dir / "ip",
+            '#!/usr/bin/env bash\n'
+            'if [[ "$*" == *"link show end0"* ]]; then exit 0; fi\n'
+            'exit 1\n',
+        )
+        _write_exe(
+            bin_dir / "ethtool",
+            '#!/usr/bin/env bash\n'
+            'echo "Permanent address: 6c:cf:39:00:12:34"\n',
+        )
+        _write_exe(bin_dir / "netplan", "#!/usr/bin/env bash\nexit 0\n")
+
+        bsp_src = (REPO_ROOT / "src" / "lib" / "bsp.sh").read_text(encoding="utf-8")
+        bsp_patched = (
+            bsp_src.replace("/etc/netplan", str(fake_root / "etc" / "netplan"))
+            .replace("/etc/cloud", str(fake_root / "etc" / "cloud"))
+            .replace("/etc/openwrt_release", str(fake_root / "etc" / "openwrt_release"))
+            .replace("/var/lib/rvdk/backups", str(fake_root / "var" / "lib" / "rvdk" / "backups"))
+        )
+        bsp_file = tmp_path / "bsp_patched.sh"
+        bsp_file.write_text(bsp_patched, encoding="utf-8")
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{bsp_file}"
+rvdk_bsp_persist_wired_nic "jh7110" end0 eth0
+"""
+        proc = _run_bash(script, env=env)
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        assert "[SKIP]" in proc.stdout
+        assert ci_yaml.is_file()
+        assert not (fake_root / "etc" / "netplan" / "01-jh7110-end0.yaml").exists()
+
+    def test_debloat_preserves_nm_renderer_when_ubuntu_settings_purged(self, tmp_path: Path) -> None:
+        root_dir = tmp_path / "root"
+        (root_dir / "usr" / "lib" / "netplan").mkdir(parents=True)
+        (root_dir / "lib" / "netplan").mkdir(parents=True)
+        (root_dir / "etc" / "netplan").mkdir(parents=True)
+        (root_dir / "etc" / "apt" / "preferences.d").mkdir(parents=True)
+        (root_dir / "run" / "systemd" / "system").mkdir(parents=True)
+
+        nm_lib_yaml = root_dir / "usr" / "lib" / "netplan" / "00-network-manager-all.yaml"
+        nm_lib_yaml.write_text("network:\n  version: 2\n  renderer: NetworkManager\n", encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        _write_exe(
+            bin_dir / "dpkg-query",
+            '#!/usr/bin/env bash\n'
+            'if [[ "${@: -1}" == "ubuntu-desktop" ]]; then echo "install ok installed"; exit 0; fi\n'
+            'exit 1\n',
+        )
+        _write_exe(
+            bin_dir / "apt-get",
+            f'#!/usr/bin/env bash\n'
+            f'if [[ "$1" == "autoremove" ]]; then rm -f "{nm_lib_yaml}"; fi\n'
+            f'exit 0\n',
+        )
+        _write_exe(bin_dir / "apt-mark", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "netplan", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(
+            bin_dir / "systemctl",
+            '#!/usr/bin/env bash\n'
+            'if [[ "${1:-}" == "get-default" ]]; then echo "multi-user.target"; exit 0; fi\n'
+            'if [[ "${1:-}" == "is-active" && "${3:-}" == "NetworkManager.service" ]]; then exit 0; fi\n'
+            'exit 0\n',
+        )
+
+        debloat_fn = _extract_bash_function(REPO_ROOT / "src" / "os" / "bootstrap-apt.sh", "run_headless_debloat")
+        debloat_fn = (
+            debloat_fn.replace(" /usr/lib/netplan", f" {root_dir}/usr/lib/netplan")
+            .replace(" /lib/netplan", f" {root_dir}/lib/netplan")
+            .replace("/etc/", f"{root_dir}/etc/")
+            .replace("/run/systemd/system", f"{root_dir}/run/systemd/system")
+        )
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/common.sh"
+rvdk_prog() {{ :; }}
+KEEP_GUI="false"
+DISTRO_FLAVOR="ubuntu"
+_DISTRO_TITLE="Ubuntu"
+APT_FLAGS=(-y)
+{debloat_fn}
+run_headless_debloat
+"""
+        proc = _run_bash(script, env=env)
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        preserved = root_dir / "etc" / "netplan" / "01-rvdk-network-manager-all.yaml"
+        assert preserved.is_file()
+        assert "renderer: NetworkManager" in preserved.read_text(encoding="utf-8")
