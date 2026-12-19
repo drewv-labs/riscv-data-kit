@@ -937,12 +937,19 @@ main() {
                 [[ -e "$mp_file" || -L "$mp_file" ]] && remove_path "$mp_file"
             done
 
+            local -a w_dropins=(
+                /etc/needrestart/conf.d/90-rvdk-stateful.conf
+                /etc/apt/sources.list.d/rvdk-local-pgdg.list
+                /etc/apt/sources.list.d/rvdk-local-pgdg-19.list
+                /etc/apt/sources.list.d/pgdg.list
+            )
+            local _pgdg_extra
+            while IFS= read -r _pgdg_extra; do
+                [[ -n "$_pgdg_extra" && "$_pgdg_extra" != "/etc/apt/sources.list.d/rvdk-local-pgdg-19.list" ]] && w_dropins+=("$_pgdg_extra")
+            done < <(find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) -name 'rvdk-local-pgdg-*.list' 2>/dev/null | LC_ALL=C sort)
+
             local w_dropin
-            for w_dropin in \
-                /etc/needrestart/conf.d/90-rvdk-stateful.conf \
-                /etc/apt/sources.list.d/rvdk-local-pgdg.list \
-                /etc/apt/sources.list.d/rvdk-local-pgdg-19.list \
-                /etc/apt/sources.list.d/pgdg.list; do
+            for w_dropin in "${w_dropins[@]}"; do
                 if [[ -e "$w_dropin" || -L "$w_dropin" ]]; then
                     if [[ "$include_workloads" == "true" ]]; then
                         remove_path "$w_dropin"

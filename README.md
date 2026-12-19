@@ -184,6 +184,14 @@ rvdk flash p4 sd --stage-only /tmp/p4-stage --tune iot   # Stage ESP32-P4 config
 
 ---
 
+## Project Roadmap
+
+1. Heavily AI assisted bare-metal shell scripted wireframing & bringup.
+2. Go port by hand with AI hardening & optimization. 
+
+
+---
+
 <div align="center">
     
 [DREW-V LABS](https://github.com/drewv-labs) // Indie RISC-V Data Systems & Edge AI R&D<br>

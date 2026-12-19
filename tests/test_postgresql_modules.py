@@ -458,3 +458,12 @@ _pg_run_build env
         text = forge_path.read_text(encoding="utf-8")
         assert text.count("_pg_run_build \\") >= 2
         assert "env -i" in text
+
+    @pytest.mark.parametrize("forge_path", [PG186_FORGE, PG187_FORGE, PG190_FORGE])
+    def test_force_build_uses_rvdk_apt_update_not_raw_apt_get_update(
+        self, forge_path: Path
+    ) -> None:
+        text = forge_path.read_text(encoding="utf-8")
+        assert "apt-get update -q" not in text
+        assert 'RVDK_NO_APT_UPDATE="0"\n            rvdk_apt_update' in text
+

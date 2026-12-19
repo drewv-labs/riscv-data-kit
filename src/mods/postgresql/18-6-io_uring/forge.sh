@@ -845,8 +845,8 @@ else
                 -o Dir::Etc::sourceparts="-" \
                 -o APT::Get::List-Cleanup="0" -q
         else
-            apt-get update -q
-            rvdk_apt_mark_updated
+            RVDK_NO_APT_UPDATE="0"
+            rvdk_apt_update
         fi
         rvdk_apt_ensure debhelper build-essential liburing-dev libzstd-dev liblz4-dev bc time fakeroot
 

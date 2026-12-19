@@ -57,7 +57,59 @@ rvdk_apt_has_lists() {
     compgen -G "/var/lib/apt/lists/*InRelease" >/dev/null 2>&1
 }
 
+# Remove dangling RVDK-managed local PGDG APT source lists whose backing
+# file:// repository lacks a Packages index (e.g. rvdk-local-pgdg-19.list
+# left behind after a cache purge or partial reset).
+rvdk_apt_prune_stale_local_repos() {
+    local sources_dir="${1:-${RVDK_APT_SOURCES_DIR:-/etc/apt/sources.list.d}}"
+    [[ -d "$sources_dir" && ! -L "$sources_dir" ]] || return 0
+
+    local -a list_files=()
+    local candidate
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] && list_files+=("$candidate")
+    done < <(find "$sources_dir" -maxdepth 1 \( -type f -o -type l \) \( \
+        -name 'rvdk-local-pgdg.list' -o -name 'rvdk-local-pgdg-*.list' \
+    \) 2>/dev/null | LC_ALL=C sort)
+
+    local list_file repo_dir has_idx idx
+    for list_file in ${list_files[@]+"${list_files[@]}"}; do
+        [[ -f "$list_file" && ! -L "$list_file" ]] || continue
+        repo_dir="$(awk '
+            /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+            {
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^file:\/+/) {
+                        sub(/^file:\/+/, "/", $i)
+                        print $i
+                        exit
+                    }
+                }
+            }
+        ' "$list_file" 2>/dev/null || true)"
+        repo_dir="${repo_dir%/}"
+        [[ -n "$repo_dir" && "$repo_dir" != "/" ]] || continue
+
+        has_idx="false"
+        if [[ -d "$repo_dir" && ! -L "$repo_dir" ]]; then
+            for idx in Packages Packages.gz Packages.xz Packages.bz2 Packages.lzma Packages.zst; do
+                if [[ -f "${repo_dir}/${idx}" && ! -L "${repo_dir}/${idx}" ]]; then
+                    has_idx="true"
+                    break
+                fi
+            done
+        fi
+
+        if [[ "$has_idx" != "true" ]]; then
+            _rvdk_apt_log_warn "Removing stale local PGDG APT source list ${list_file} (missing Packages index in ${repo_dir})"
+            rm -f "$list_file"
+        fi
+    done
+}
+
 _rvdk_apt_run_update() {
+    rvdk_apt_prune_stale_local_repos
+
     local min_epoch=1767225600
     local now_epoch=""
     now_epoch="$(date -u +%s 2>/dev/null || echo 0)"

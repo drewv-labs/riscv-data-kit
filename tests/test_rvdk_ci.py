@@ -730,6 +730,95 @@ class TestWave1SecurityAndIdempotencyInvariants:
         assert "no_apt_update=0" in proc.stdout
         assert not stamp_file.exists()
 
+    def test_rvdk_apt_update_prunes_stale_local_pgdg_lists_and_preserves_valid_ones(
+        self, tmp_path: Path
+    ) -> None:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        sources_dir = tmp_path / "sources.list.d"
+        sources_dir.mkdir()
+        apt_seen = tmp_path / "apt_seen_lists.txt"
+
+        valid_repo = tmp_path / "pgdg-riscv64" / "debs"
+        valid_repo.mkdir(parents=True)
+        (valid_repo / "Packages.gz").write_bytes(b"fake-gz")
+
+        empty_repo = tmp_path / "pgdg-riscv64" / "20" / "debs"
+        empty_repo.mkdir(parents=True)
+
+        missing_repo = tmp_path / "pgdg-riscv64" / "19" / "debs"
+
+        stale_19 = sources_dir / "rvdk-local-pgdg-19.list"
+        stale_19.write_text(
+            f"deb [trusted=yes check-date=no lang=none] file://{missing_repo} ./\n",
+            encoding="utf-8",
+        )
+        stale_20 = sources_dir / "rvdk-local-pgdg-20.list"
+        stale_20.write_text(
+            f"deb [trusted=yes] file:{empty_repo} ./\n",
+            encoding="utf-8",
+        )
+        valid_18 = sources_dir / "rvdk-local-pgdg.list"
+        valid_18.write_text(
+            f"deb [trusted=yes check-date=no lang=none] file://{valid_repo} ./\n",
+            encoding="utf-8",
+        )
+        unrelated = sources_dir / "thirdparty.list"
+        unrelated.write_text(
+            f"deb [trusted=yes] file://{missing_repo} ./\n",
+            encoding="utf-8",
+        )
+
+        date_mock = bin_dir / "date"
+        date_mock.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "${1:-}" == "-u" && "${2:-}" == "+%s" ]]; then\n'
+            '    echo "1795651200"\n'
+            "    exit 0\n"
+            "fi\n"
+            'exec /bin/date "$@"\n',
+            encoding="utf-8",
+        )
+        date_mock.chmod(0o755)
+
+        apt_mock = bin_dir / "apt-get"
+        apt_mock.write_text(
+            "#!/usr/bin/env bash\n"
+            f'ls -1 "{sources_dir}" | LC_ALL=C sort > "{apt_seen}"\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        apt_mock.chmod(0o755)
+
+        script = (
+            "set -Eeuo pipefail\n"
+            f'source "{REPO_ROOT / "src" / "lib" / "common.sh"}"\n'
+            f'source "{REPO_ROOT / "src" / "lib" / "apt.sh"}"\n'
+            "export _RVDK_APT_MIRRORS_CHECKED=1\n"
+            f'export RVDK_APT_SOURCES_DIR="{sources_dir}"\n'
+            "rvdk_apt_update\n"
+        )
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        proc = subprocess.run(
+            [_find_bash(), "-c", script],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        assert "[WARN]" in proc.stdout
+        assert not stale_19.exists()
+        assert not stale_20.exists()
+        assert valid_18.is_file()
+        assert unrelated.is_file()
+        assert apt_seen.read_text(encoding="utf-8").splitlines() == [
+            "rvdk-local-pgdg.list",
+            "thirdparty.list",
+        ]
+
+
 
 class TestSudoDashEBan:
     def test_repo_has_no_sudo_dash_e(self) -> None:
