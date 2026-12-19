@@ -576,7 +576,21 @@ JITTER_TIMERS=(
     apt-daily.service
     apt-daily-upgrade.timer
     apt-daily-upgrade.service
+    anacron.timer
+    anacron.service
+    cloud-init-hotplugd.socket
 )
+HAS_ACTIVE_MD="false"
+if [[ -r /proc/mdstat ]] && grep -qE '^md[0-9]+[[:space:]]*:' /proc/mdstat 2>/dev/null; then
+    HAS_ACTIVE_MD="true"
+fi
+if [[ "$HAS_ACTIVE_MD" == "false" ]]; then
+    JITTER_TIMERS+=(
+        mdcheck_start.timer
+        mdcheck_continue.timer
+        mdmonitor-oneshot.timer
+    )
+fi
 if mask_units_quiet "${JITTER_TIMERS[@]}"; then
     log_ok "Masked periodic background jitter timers (fwupd, motd-news, update-notifier, man-db, e2scrub)"
 else
@@ -600,15 +614,23 @@ BLOAT_DAEMONS=(
     rsyslog.service
     syslog.socket
     nfs-blkmap.service
+    accounts-daemon.service
+    switcheroo-control.service
+    pollinate.service
+    ubuntu-advantage.service
+    ua-reboot-cmds.service
+    lxd-installer.socket
+    open-iscsi.service
+    iscsid.socket
+    nvmf-autoconnect.service
+    nvmefc-boot-connections.service
+    ModemManager.service
+    apport.service
+    apport-autoreport.service
+    whoopsie.service
 )
 if [[ "$TUNE_MODE" == "iot" ]]; then
-    BLOAT_DAEMONS+=(
-        packagekit.service
-        ModemManager.service
-        apport.service
-        apport-autoreport.service
-        whoopsie.service
-    )
+    BLOAT_DAEMONS+=(packagekit.service)
     if [[ "$(readlink /etc/systemd/system/wpa_supplicant.service 2>/dev/null || true)" == "/dev/null" ]]; then
         systemctl unmask wpa_supplicant.service >/dev/null 2>&1 || true
         log_ok "Unmasked wpa_supplicant.service for IoT wireless transport (--tune iot)"
@@ -618,15 +640,49 @@ elif [[ "$PRIMARY_IS_WIFI" == "false" ]]; then
 fi
 
 if mask_units_quiet "${BLOAT_DAEMONS[@]}"; then
-    log_ok "Stopped & masked non-essential system daemons (fwupd, multipathd, cups, avahi, udisks2, upower, rsyslog)"
+    log_ok "Stopped & masked non-essential system daemons (fwupd, multipathd, cups, avahi, udisks2, upower, rsyslog, iscsi, pollinate, ua)"
 else
     log_skip "Non-essential system daemons already masked"
 fi
 
+# Disable post-provisioning cloud-init boot stages on headless nodes (preserves cloud-guest-utils / growpart)
+if [[ -d /etc/cloud && ! -f /etc/cloud/cloud-init.disabled ]]; then
+    : | rvdk_atomic_write /etc/cloud/cloud-init.disabled 0644
+    log_ok "Disabled post-boot cloud-init overhead (/etc/cloud/cloud-init.disabled)"
+fi
+if [[ -f /etc/cloud/cloud-init.disabled ]] || [[ -f /lib/systemd/system/cloud-init.service || -f /usr/lib/systemd/system/cloud-init.service ]]; then
+    if mask_units_quiet cloud-init.service cloud-init-local.service cloud-config.service cloud-final.service; then
+        log_ok "Masked cloud-init boot stage services (growpart/cloud-guest-utils preserved)"
+    fi
+fi
+
+# Inactive ufw guard: RVDK uses native nftables (rvdk-net-guard); mask/purge ufw only when disabled
+UFW_INACTIVE="false"
+if ! grep -qE '^[[:space:]]*ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; then
+    UFW_INACTIVE="true"
+    if mask_units_quiet ufw.service; then
+        log_ok "Masked inactive ufw.service (native nftables active)"
+    fi
+fi
+
+# Linux >= 5.18 uses built-in Blake2s + CPU jitter CRNG initialization; haveged daemon is obsolete
+KERNEL_GE_518="false"
+_krel="$(uname -r 2>/dev/null || true)"
+_kmaj="${_krel%%.*}"
+_krest="${_krel#*.}"
+_kmin="${_krest%%.*}"
+if [[ "$_kmaj" =~ ^[0-9]+$ && "$_kmin" =~ ^[0-9]+$ ]] && (( _kmaj > 5 || ( _kmaj == 5 && _kmin >= 18 ) )); then
+    KERNEL_GE_518="true"
+    if mask_units_quiet haveged.service; then
+        log_ok "Masked obsolete haveged entropy daemon (Linux ${_kmaj}.${_kmin} native CRNG active)"
+    fi
+fi
+
 # Dynamic Primary NIC SSH-safe NetworkManager removal guard
+# Note: `networkctl list` prints `IDX LINK TYPE OPERATIONAL SETUP` (5 cols; SETUP="configured" is $5, or $4 on older systemd).
 NM_SAFE_TO_PURGE="false"
 if [[ -n "$PRIMARY_NIC" && "$PRIMARY_IS_WIFI" == "false" ]] && systemctl is-active --quiet systemd-networkd.service 2>/dev/null; then
-    if command -v networkctl >/dev/null 2>&1 && networkctl list 2>/dev/null | awk -v nic="$PRIMARY_NIC" '$2 == nic && $4 == "configured" {found=1} END {exit !found}'; then
+    if command -v networkctl >/dev/null 2>&1 && networkctl list 2>/dev/null | awk -v nic="$PRIMARY_NIC" '$2 == nic && ($4 == "configured" || $5 == "configured") {found=1} END {exit !found}'; then
         NM_SAFE_TO_PURGE="true"
     fi
 fi
@@ -637,6 +693,21 @@ if [[ "$NM_SAFE_TO_PURGE" == "true" ]]; then
     fi
 elif systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
     log_warn "Keeping NetworkManager active (${PRIMARY_NIC:-primary NIC} is managed by NetworkManager, not systemd-networkd)"
+fi
+
+_os_pkg_installed() {
+    [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == "install ok installed" ]]
+}
+
+# Headless PolicyKit removal guard: polkitd is only needed for desktop GUI auth / NetworkManager
+POLKIT_SAFE_TO_PURGE="false"
+if [[ "$NM_SAFE_TO_PURGE" == "true" ]] || ! _os_pkg_installed network-manager; then
+    if ! _os_pkg_installed ubuntu-desktop; then
+        POLKIT_SAFE_TO_PURGE="true"
+        if mask_units_quiet polkit.service; then
+            log_ok "Stopped & masked headless-unused polkit.service"
+        fi
+    fi
 fi
 
 # ==============================================================================
@@ -718,6 +789,21 @@ CANDIDATE_PURGE_PKGS=(
     avahi-daemon
     rtkit
     ubuntu-advantage-tools
+    ubuntu-pro-client
+    landscape-common
+    pollinate
+    lxd-installer
+    lxd-agent-loader
+    accountsservice
+    switcheroo-control
+    open-iscsi
+    bcache-tools
+    anacron
+    sosreport
+    byobu
+    neofetch
+    ftp
+    eject
     update-notifier-common
     motd-news-config
     rsyslog
@@ -732,6 +818,43 @@ CANDIDATE_PURGE_PKGS=(
     gnome-control-center
     yelp
     zenity
+    synaptic
+    gparted
+    remmina
+    transmission
+    transmission-gtk
+    transmission-common
+    epiphany-browser
+    psensor
+    meld
+    aisleriot
+    dsda-doom
+    freedoom
+    frozen-bubble
+    warmux
+    warmux-data
+    glmark2-x11
+    vkmark
+    vlc
+    vlc-l10n
+    clementine
+    handbrake
+    kdenlive
+    kdenlive-data
+    blender
+    blender-data
+    krita
+    krita-data
+    breeze
+    breeze-icon-theme
+    inkscape
+    rawtherapee
+    rawtherapee-data
+    okular
+    geany
+    filezilla
+    libreoffice-core
+    libreoffice-common
     network-manager-gnome
     network-manager-openvpn-gnome
     network-manager-pptp-gnome
@@ -741,7 +864,119 @@ CANDIDATE_PURGE_PKGS=(
     pipewire-alsa
     pipewire-audio
     wireplumber
+    gnome-terminal
+    gnome-terminal-data
+    nautilus-extension-gnome-terminal
+    gcr
+    gcr4
+    notification-daemon
+    colord
+    colord-data
+    sane-utils
+    sane-airscan
+    libsane1
+    ghostscript
+    poppler-utils
+    poppler-data
+    x11-xserver-utils
+    xorg-docs-core
+    libgtk3-perl
+    humanity-icon-theme
+    adwaita-icon-theme
+    ubuntu-mono
+    fonts-urw-base35
+    fonts-vlgothic
+    fonts-droid-fallback
+    fonts-liberation-sans-narrow
+    fonts-dejavu-mono
+    fonts-noto-mono
+    fonts-ubuntu
+    cups-common
+    plymouth
+    plymouth-label
+    plymouth-theme-spinner
+    plymouth-theme-ubuntu-text
 )
+if [[ "$UFW_INACTIVE" == "true" ]]; then
+    CANDIDATE_PURGE_PKGS+=(ufw)
+fi
+if [[ "$KERNEL_GE_518" == "true" ]]; then
+    CANDIDATE_PURGE_PKGS+=(haveged)
+fi
+if [[ "$POLKIT_SAFE_TO_PURGE" == "true" ]]; then
+    CANDIDATE_PURGE_PKGS+=(polkitd)
+fi
+# Purge GTK/GCR-pulling pinentry-gnome3 only when a CLI pinentry provider is present (or gpg-agent absent)
+if _os_pkg_installed pinentry-curses || _os_pkg_installed pinentry-tty || ! _os_pkg_installed gpg-agent; then
+    CANDIDATE_PURGE_PKGS+=(pinentry-gnome3)
+fi
+if [[ "$TUNE_MODE" == "data" ]]; then
+    CANDIDATE_PURGE_PKGS+=(
+        ffmpeg
+        wireshark
+        tshark
+        pocketsphinx-en-us
+        libwebkitgtk-6.0-4
+        mesa-vulkan-drivers
+        mesa-libgallium
+        openjdk-17-jdk
+        openjdk-17-jdk-headless
+        openjdk-17-jre-headless
+        openjdk-21-jdk
+        openjdk-21-jdk-headless
+        openjdk-21-jre-headless
+        cloud-init
+        cloud-initramfs-copymods
+        cloud-initramfs-dyn-netconf
+        python3-dev
+        libpython3.12-dev
+        libicu-dev
+        libssl-dev
+        libperl-dev
+        tcl-dev
+        tcl8.6-dev
+        libsystemd-dev
+        libxml2-dev
+        libxslt1-dev
+        libzstd-dev
+        liblz4-dev
+        liburing-dev
+        libcurl4-openssl-dev
+        libkrb5-dev
+        libldap-dev
+        libldap2-dev
+        libnuma-dev
+        libpam0g-dev
+        libreadline-dev
+        libselinux1-dev
+        libsepol-dev
+        libncurses-dev
+        uuid-dev
+        zlib1g-dev
+        postgresql-common-dev
+        systemtap-sdt-dev
+        docbook-xml
+        docbook-xsl
+        xsltproc
+        debhelper
+        dh-exec
+        autoconf
+        bison
+        flex
+        cmake
+        cmake-data
+        gdb
+        libc6-dbg
+        neovim
+        neovim-runtime
+        nmap
+        nmap-common
+        git-lfs
+    )
+    if [[ "$HAS_ACTIVE_MD" == "false" ]]; then
+        CANDIDATE_PURGE_PKGS+=(mdadm)
+    fi
+fi
 if [[ "$TUNE_MODE" == "iot" ]]; then
     CANDIDATE_PURGE_PKGS+=(
         packagekit
@@ -763,18 +998,20 @@ fi
 
 INSTALLED_BLOAT=()
 for pkg in "${CANDIDATE_PURGE_PKGS[@]}"; do
-    if dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -qx "install ok installed"; then
+    if _os_pkg_installed "$pkg"; then
         INSTALLED_BLOAT+=("$pkg")
     fi
 done
 
 _deeptune_pin_openssh_manual() {
     if command -v apt-mark >/dev/null 2>&1; then
-        local _ssh_status=""
-        _ssh_status="$(dpkg-query -W -f='${Status}\n' openssh-server 2>/dev/null || true)"
-        if [[ "$_ssh_status" == "install ok installed" ]]; then
-            apt-mark manual openssh-server >/dev/null 2>&1 || true
-        fi
+        local _pin_pkg _pin_status=""
+        for _pin_pkg in openssh-server netplan.io systemd-resolved cloud-guest-utils; do
+            _pin_status="$(dpkg-query -W -f='${Status}\n' "$_pin_pkg" 2>/dev/null || true)"
+            if [[ "$_pin_status" == "install ok installed" ]]; then
+                apt-mark manual "$_pin_pkg" >/dev/null 2>&1 || true
+            fi
+        done
     fi
 }
 
@@ -786,7 +1023,7 @@ if [[ ${#INSTALLED_BLOAT[@]} -gt 0 ]]; then
     apt-get clean
     rm -rf /var/log/cups /var/log/syslog* /var/log/kern.log* /var/log/auth.log* /var/cache/fwupd 2>/dev/null || true
     log_ok "Purged bloat packages & orphaned dependencies: ${INSTALLED_BLOAT[*]}"
-elif apt-get -s autoremove 2>/dev/null | grep -q '^Remv '; then
+elif grep -q '^Remv ' < <(apt-get -s autoremove 2>/dev/null || true); then
     log_info "Purging orphaned auto-installed packages left by prior bloat removal..."
     _deeptune_pin_openssh_manual
     apt-get autoremove "${APT_FLAGS[@]}" --purge
@@ -799,7 +1036,7 @@ fi
 # ==============================================================================
 # 3b. DEFER UNATTENDED `needrestart` BOUNCES FOR STATEFUL BROKER DAEMONS
 # ==============================================================================
-if [[ -d /etc/needrestart ]] || dpkg-query -W -f='${Status}\n' needrestart 2>/dev/null | grep -qx "install ok installed"; then
+if [[ -d /etc/needrestart ]] || _os_pkg_installed needrestart; then
     NEEDRESTART_DROPIN="/etc/needrestart/conf.d/90-rvdk-stateful.conf"
     WANT_NEEDRESTART="# Managed by RVDK — defer automatic restarts of stateful data/storage/broker services
 # during APT library upgrades so active PostgreSQL io_uring clusters, NFSv4 grace
@@ -824,7 +1061,8 @@ OS_BLACKLIST_MODS=(
     dm_multipath
     nvme_fabrics
 )
-[[ "$PRIMARY_IS_WIFI" == "false" && "$TUNE_MODE" != "iot" ]] && OS_BLACKLIST_MODS=(cfg80211 "${OS_BLACKLIST_MODS[@]}")
+[[ "$PRIMARY_IS_WIFI" == "false" && "$TUNE_MODE" != "iot" ]] && OS_BLACKLIST_MODS=(cfg80211 rfkill "${OS_BLACKLIST_MODS[@]}")
+[[ "$TUNE_MODE" == "data" && "$HAS_ACTIVE_MD" == "false" ]] && OS_BLACKLIST_MODS+=(md_mod)
 
 MODPROBE_OS="/etc/modprobe.d/85-rvdk-os-deeptune.conf"
 WANT_OS_MODPROBE="# Managed by RVDK (os/deeptune.sh)
