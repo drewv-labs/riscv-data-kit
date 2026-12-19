@@ -660,6 +660,8 @@ class TestExistingLayersIotDeepTuneParity:
             .replace("/etc/modprobe.d", str(sys_root / "etc" / "modprobe.d"))
             .replace("/etc/sysctl.d", str(sys_root / "etc" / "sysctl.d"))
             .replace("/etc/needrestart", str(sys_root / "etc" / "needrestart"))
+            .replace("/etc/cloud", str(sys_root / "etc" / "cloud"))
+            .replace("/etc/ufw", str(sys_root / "etc" / "ufw"))
             .replace("/etc/logrotate", str(sys_root / "etc" / "logrotate"))
             .replace("/etc/default/", str(sys_root / "etc" / "default") + "/")
             .replace("/etc/openwrt_release", str(sys_root / "etc" / "openwrt_release"))
