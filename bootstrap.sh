@@ -363,7 +363,7 @@ Core Commands:
                            Tunes: `data` (default) | `ai` | `iot`, or `rvdk deeptune status`
   kit [status|--refresh]   Inspect or refresh cached hardware/OS Kit (`/etc/rvdk/kit.env`)
   storage <subcmd> [...]   Live LVM capacity manager (`status`, `grow`, `shrink`, `autotune`)
-  cpugov <eco|perf|status> Toggle CPU frequency governor (`eco`=powersave, `perf`=performance, `status`)
+  cpugov <eco|perf|status> Toggle CPU frequency governor (`eco`=schedutil/dynamic, `perf`=performance, `status`)
   quirk <name|list> [...]  Toggle board-specific hardware quirks (`boards/<board>/quirks/`)
   flash <board> <medium>   Flash removable media on macOS/Linux (e.g. `rvdk flash p550 usb 4`, `rvdk flash p4 sd 4`)
   ssh-install [dir] <dst>  Push local RVDK checkout/engine over SSH & install CLI on target node

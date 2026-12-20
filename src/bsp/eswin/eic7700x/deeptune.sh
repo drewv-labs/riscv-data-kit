@@ -16,8 +16,10 @@
 #     • `iot` tune:
 #       Disables heavy GPU/display modules (`pvrsrvkm`, `es_drm`, `dw_hdmi_eswin`,
 #       `dw_hdmi_cec`, ALSA/HDMI codecs) to minimize quiescent power & thermal
-#       floor, preserves wireless/SDIO/I2C/SPI/UART kernel modules, and selects
-#       `schedutil` cpufreq governor (`ondemand` -> `performance` fallback).
+#       floor, preserves wireless/SDIO/I2C/SPI/UART kernel modules, and keeps the
+#       `performance` cpufreq governor (ESWIN EIC7700X `clk_pll_cpu` hard-locks
+#       under `schedutil` DVFS on 6.12 vendor kernels and exposes a 24 MHz
+#       crystal-bypass OPP under `powersave`).
 #     • SiFive P550 4-Hart PLIC Interrupt Affinity (`eic7700x-irq-affinity.service`):
 #       Spreads high-rate xHCI USB 3.2 and primary GbE interrupts off CPU0 across
 #       harts 1..3 (`xhci-hcd:usb3` -> CPU1, primary NIC -> CPU2, `xhci-hcd:usb1` -> CPU3).
@@ -415,23 +417,12 @@ if [[ "$TUNE_MODE" == "ai" ]]; then
 fi
 
 # ==============================================================================
-# 1b. EIC7700X CPUFREQ GOVERNOR POLICY (`iot`: schedutil -> ondemand -> performance)
+# 1b. EIC7700X CPUFREQ GOVERNOR POLICY (`performance` safety pin on EIC7700X)
+#     ESWIN EIC7700X `cpufreq-dt` / `clk_pll_cpu` hard-locks under `schedutil`
+#     on 6.12 vendor kernels and exposes a 24 MHz bypass OPP under `powersave`.
+#     Keep `performance` pinned across all tunes (including `iot`) and retire
+#     any legacy `eic7700x-cpufreq-iot.service` unit if present.
 # ==============================================================================
-_eic_select_iot_governor() {
-    local avail_file="" cand_gov="" avail_list=""
-    for avail_file in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_available_governors; do
-        [[ -r "$avail_file" ]] || continue
-        avail_list="$(cat "$avail_file" 2>/dev/null || true)"
-        for cand_gov in schedutil ondemand performance; do
-            if [[ " ${avail_list} " == *" ${cand_gov} "* ]]; then
-                printf '%s\n' "$cand_gov"
-                return 0
-            fi
-        done
-    done
-    printf 'schedutil\n'
-}
-
 _eic_apply_governor_live() {
     local target_gov="$1"
     local changed="false" g cur_g
@@ -447,59 +438,7 @@ _eic_apply_governor_live() {
     [[ "$changed" == "true" ]]
 }
 
-if [[ "$TUNE_MODE" == "iot" ]]; then
-    rvdk_prog 55 "EIC7700X DeepTune: configuring low-power cpufreq governor..."
-    IOT_GOV="$(_eic_select_iot_governor)"
-    GOV_CHANGED="false"
-    if [[ -f /etc/default/cpufrequtils ]] && ! grep -Eq "^GOVERNOR=\"?${IOT_GOV}\"?\$" /etc/default/cpufrequtils 2>/dev/null; then
-        if grep -Eq '^GOVERNOR=' /etc/default/cpufrequtils 2>/dev/null; then
-            sed "s/^GOVERNOR=.*/GOVERNOR=\"${IOT_GOV}\"/" /etc/default/cpufrequtils | rvdk_atomic_write /etc/default/cpufrequtils 0644
-        else
-            {
-                cat /etc/default/cpufrequtils
-                printf '\nGOVERNOR="%s"\n' "$IOT_GOV"
-            } | rvdk_atomic_write /etc/default/cpufrequtils 0644
-        fi
-        GOV_CHANGED="true"
-    fi
-
-    if _eic_apply_governor_live "$IOT_GOV"; then
-        GOV_CHANGED="true"
-    fi
-
-    if command -v systemctl >/dev/null 2>&1; then
-        if systemctl is-enabled --quiet eic7700x-cpufreq-performance.service 2>/dev/null; then
-            systemctl disable --now eic7700x-cpufreq-performance.service >/dev/null 2>&1 || true
-            GOV_CHANGED="true"
-        fi
-        WANT_IOT_GOV_UNIT="[Unit]
-Description=RVDK ESWIN EIC7700X IoT CPUFreq Governor (schedutil -> ondemand -> performance)
-After=multi-user.target power-profiles-daemon.service ondemand.service cpufrequtils.service eic7700x-cpufreq-performance.service
-
-[Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'for c in /sys/devices/system/cpu/cpu[0-9]*/cpufreq; do [ -d \"\$c\" ] || continue; avail=\$(cat \"\$c/scaling_available_governors\" 2>/dev/null || true); for gov in schedutil ondemand performance; do case \" \$avail \" in *\" \$gov \"*) echo \"\$gov\" > \"\$c/scaling_governor\" 2>/dev/null || true; break ;; esac; done; done'
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target"
-        if ! printf '%s\n' "$WANT_IOT_GOV_UNIT" | cmp -s - "$IOT_GOV_UNIT" 2>/dev/null; then
-            printf '%s\n' "$WANT_IOT_GOV_UNIT" | rvdk_atomic_write "$IOT_GOV_UNIT" 0644
-            systemctl daemon-reload
-            systemctl enable --now eic7700x-cpufreq-iot.service >/dev/null 2>&1 || true
-            GOV_CHANGED="true"
-        elif ! systemctl is-enabled --quiet eic7700x-cpufreq-iot.service 2>/dev/null; then
-            systemctl enable --now eic7700x-cpufreq-iot.service >/dev/null 2>&1 || true
-            GOV_CHANGED="true"
-        fi
-    fi
-
-    if [[ "$GOV_CHANGED" == "true" ]]; then
-        log_ok "Configured EIC7700X cpufreq governor -> '${IOT_GOV}' (--tune iot)"
-    else
-        log_skip "EIC7700X cpufreq governor already converged ('${IOT_GOV}')"
-    fi
-elif [[ -f "$IOT_GOV_UNIT" ]]; then
+if [[ -f "$IOT_GOV_UNIT" ]]; then
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now eic7700x-cpufreq-iot.service >/dev/null 2>&1 || true
         rm -f "$IOT_GOV_UNIT"
@@ -514,7 +453,10 @@ elif [[ -f "$IOT_GOV_UNIT" ]]; then
         sed 's/^GOVERNOR=.*/GOVERNOR="performance"/' /etc/default/cpufrequtils | rvdk_atomic_write /etc/default/cpufrequtils 0644
     fi
     _eic_apply_governor_live "performance" || true
-    log_ok "Restored EIC7700X cpufreq performance governor (--tune ${TUNE_LABEL})"
+    log_ok "Retired unsafe EIC7700X schedutil IoT governor unit; restored 'performance' (--tune ${TUNE_LABEL})"
+elif [[ "$TUNE_MODE" == "iot" ]]; then
+    rvdk_prog 55 "EIC7700X DeepTune: keeping 'performance' cpufreq governor (DVFS guard)..."
+    log_skip "EIC7700X cpufreq governor pinned to 'performance' (--tune iot; dynamic DVFS guarded on clk_pll_cpu)"
 fi
 
 # ==============================================================================

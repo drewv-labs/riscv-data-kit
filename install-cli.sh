@@ -545,7 +545,7 @@ if [[ "$QUIET_MODE" == "false" ]]; then
    rvdk kit                       # Inspect resolved Board/SoC/OS Kit cache
    sudo rvdk deeptune             # Multi-layer DeepTune (--tune data|ai|iot)
    sudo rvdk storage [status|...] # Live LVM elastic manager (grow, shrink, autotune)
-   sudo rvdk cpugov <eco|perf>    # Toggle CPU governor (eco=powersave, perf=performance, status)
+   sudo rvdk cpugov <eco|perf>    # Toggle CPU governor (eco=schedutil/dynamic, perf=performance, status)
    sudo rvdk quirk <name|list>    # Toggle board quirks (e.g. hdmi, fusb)
    rvdk flash <board> <medium>    # Flash board media (e.g. rvdk flash p550 usb 4)
    sudo rvdk bsp                  # Run Silicon BSP hardening only

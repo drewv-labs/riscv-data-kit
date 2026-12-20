@@ -6,7 +6,9 @@
 # Description:
 #   Runtime and persistent CPU frequency governor switcher across Linux RISC-V
 #   (and generic Linux) systems:
-#     • eco    (powersave)   : Pin all cpufreq policies to `powersave`
+#     • eco    (dynamic eco) : Select dynamic scaling (`schedutil` -> `ondemand`
+#                              -> `conservative`, or `powersave` on active P-state
+#                              drivers such as `intel_pstate`/`amd-pstate-epp`)
 #     • perf   (performance) : Pin all cpufreq policies to `performance`
 #     • status               : Inspect live governor(s), clock rates, available
 #                              governors, and boot persistence state (unprivileged)
@@ -73,15 +75,16 @@ Usage:
   sudo rvdk cpugov perf [--persist|--ephemeral]
 
 Modes:
-  eco   (aliases: powersave, powersaver)  Switch CPU frequency governor to `powersave`
+  eco   (aliases: powersave, powersaver)  Switch to dynamic eco governor (`schedutil`->`ondemand`->`conservative`, or `powersave` on active P-state)
   perf  (aliases: performance, lfg)       Switch CPU frequency governor to `performance`
   status (default, unprivileged)          Inspect live governor(s), clock MHz, and persistence
 
 Options:
-  --persist    Apply live and persist across reboots via systemd/procd + cpufrequtils (default)
-  --ephemeral  Apply live to sysfs / powerprofilesctl only without modifying boot persistence
-  --json       (status) Emit schema_version=1 JSON telemetry
-  -h, --help   Show this help message and exit
+  --persist       Apply live and persist across reboots via systemd/procd + cpufrequtils (default)
+  --ephemeral     Apply live to sysfs / powerprofilesctl only without modifying boot persistence
+  --force-unsafe  Override silicon safety guards (dev/serial-console testing only)
+  --json          (status) Emit schema_version=1 JSON telemetry
+  -h, --help      Show this help message and exit
 EOF
 }
 
@@ -129,12 +132,78 @@ _cpugov_khz_to_mhz() {
 
 _cpugov_mode_label_for_gov() {
     case "${1:-}" in
-        powersave)   printf 'eco' ;;
+        schedutil|ondemand|conservative|powersave) printf 'eco' ;;
         performance) printf 'perf' ;;
         mixed)       printf 'mixed' ;;
         "")          printf 'unavailable' ;;
         *)           printf 'custom' ;;
     esac
+}
+
+_cpugov_is_active_pstate_driver() {
+    case "${1:-}" in
+        intel_pstate|amd-pstate-epp) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_cpugov_detect_soc() {
+    local sysfs_root="$1"
+    local etc_root="$2"
+
+    if [[ -n "${RVDK_CPUGOV_SOC_OVERRIDE:-}" ]]; then
+        printf '%s' "$RVDK_CPUGOV_SOC_OVERRIDE"
+        return 0
+    fi
+    if [[ -n "${RVDK_SOC:-}" ]]; then
+        printf '%s' "$RVDK_SOC"
+        return 0
+    fi
+
+    local kit_env="${etc_root}/rvdk/kit.env"
+    if [[ -r "$kit_env" ]]; then
+        local kit_soc
+        kit_soc="$(awk -F= '/^RVDK_SOC=/ {gsub(/["'\''[:space:]]/, "", $2); print $2; exit}' "$kit_env" 2>/dev/null || true)"
+        if [[ -n "$kit_soc" ]]; then
+            printf '%s' "$kit_soc"
+            return 0
+        fi
+    fi
+
+    # Only probe host /proc/device-tree when operating on real /sys (keeps fake-sysfs tests hermetic)
+    if [[ "$sysfs_root" == "/sys" ]]; then
+        local dt_compat="" dt_model=""
+        if [[ -r /proc/device-tree/compatible ]]; then
+            dt_compat="$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || true)"
+        fi
+        if [[ -r /proc/device-tree/model ]]; then
+            dt_model="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || true)"
+        fi
+        case "${dt_compat} ${dt_model}" in
+            *eswin,eic7700*|*"EIC7700"*|*"Premier P550"*|*"Megrez"*|*"StarPro64"*)
+                printf 'eswin/eic7700x'
+                return 0
+                ;;
+        esac
+    fi
+
+    printf ''
+}
+
+_cpugov_unit_target_label() {
+    local file="$1"
+    local g
+    for g in schedutil ondemand conservative powersave; do
+        if grep -Fq "\"${g}\"" "$file" 2>/dev/null; then
+            printf 'eco (%s)' "$g"
+            return 0
+        fi
+    done
+    if grep -Fq '"performance"' "$file" 2>/dev/null; then
+        printf 'perf (performance)'
+        return 0
+    fi
+    printf 'configured'
 }
 
 _cpugov_detect_persistence() {
@@ -144,22 +213,19 @@ _cpugov_detect_persistence() {
     local cpufrequtils_file="${etc_root}/default/cpufrequtils"
 
     if [[ -f "$unit_file" ]]; then
-        local target="configured"
-        if grep -Fq '"powersave"' "$unit_file" 2>/dev/null; then
-            target="eco (powersave)"
-        elif grep -Fq '"performance"' "$unit_file" 2>/dev/null; then
-            target="perf (performance)"
+        local target state_suffix=""
+        target="$(_cpugov_unit_target_label "$unit_file")"
+        if [[ "$etc_root" == "/etc" ]] && command -v systemctl >/dev/null 2>&1; then
+            if ! systemctl is-enabled --quiet rvdk-cpugov.service 2>/dev/null; then
+                state_suffix=" [disabled]"
+            fi
         fi
-        printf 'systemd:%s (%s)' "$target" "$unit_file"
+        printf 'systemd:%s (%s)%s' "$target" "$unit_file" "$state_suffix"
         return 0
     fi
     if [[ -f "$procd_file" ]]; then
-        local target="configured"
-        if grep -Fq '"powersave"' "$procd_file" 2>/dev/null; then
-            target="eco (powersave)"
-        elif grep -Fq '"performance"' "$procd_file" 2>/dev/null; then
-            target="perf (performance)"
-        fi
+        local target
+        target="$(_cpugov_unit_target_label "$procd_file")"
         printf 'procd:%s (%s)' "$target" "$procd_file"
         return 0
     fi
@@ -354,56 +420,88 @@ start() {
     [[ "$changed" == "true" ]]
 }
 
-_cpugov_apply() {
-    local sysfs_root="$1"
-    local etc_root="$2"
-    local mode="$3"
-    local persist="$4"
+# Minimum safe floor (kHz) for static `powersave` fallback on non-P-state drivers
+# (e.g. cpufreq-dt). Some SoC device trees expose a 24 MHz crystal-bypass OPP
+# (`24000 kHz`); statically pinning all cores to < 100 MHz via `powersave`
+# starves systemd, network, and telemetry daemons into an effective hang.
+_CPUGOV_STATIC_POWERSAVE_MIN_SAFE_KHZ=100000
 
-    local target_gov ppd_profile
-    case "$mode" in
-        eco)
-            target_gov="powersave"
-            ppd_profile="power-saver"
-            ;;
-        perf)
-            target_gov="performance"
-            ppd_profile="performance"
-            ;;
-        *)
-            log_fatal "Internal error: invalid cpugov mode '${mode}'."
-            ;;
-    esac
-
-    local -a cpu_dirs=()
-    local d
-    while IFS= read -r d; do
-        [[ -n "$d" ]] && cpu_dirs+=("$d")
-    done < <(_cpugov_discover_cpus "$sysfs_root")
-
-    if [[ ${#cpu_dirs[@]} -eq 0 ]]; then
-        log_fatal "No Linux cpufreq scaling_governor interface found under ${sysfs_root}/devices/system/cpu (kernel uses firmware-fixed clock or cpufreq driver is unloaded)."
-    fi
-
-    # Fail fast before mutating any CPU if the kernel driver does not expose target_gov
-    local avail_file avail_raw cpu_name
+_cpugov_resolve_eco_governor() {
+    local -a cpu_dirs=("$@")
+    local cand d avail_file avail_raw all_have_avail="false" ok driver=""
     for d in "${cpu_dirs[@]}"; do
-        avail_file="${d}/scaling_available_governors"
-        if [[ -r "$avail_file" ]]; then
-            avail_raw="$(tr -s '[:space:]' ' ' < "$avail_file" 2>/dev/null | sed 's/^ //; s/ $//' || true)"
-            if [[ -n "$avail_raw" ]]; then
-                case " ${avail_raw} " in
-                    *" ${target_gov} "*) ;;
-                    *)
-                        cpu_name="$(basename "$(dirname "$d")")"
-                        log_fatal "Kernel cpufreq driver on ${cpu_name} does not expose '${target_gov}' governor (available: ${avail_raw})."
-                        ;;
-                esac
-            fi
+        if [[ -r "${d}/scaling_available_governors" ]]; then
+            all_have_avail="true"
+            break
         fi
     done
 
-    local changed="false"
+    if [[ "$all_have_avail" != "true" ]]; then
+        if [[ -r "${cpu_dirs[0]}/scaling_driver" ]]; then
+            driver="$(tr -d '[:space:]' < "${cpu_dirs[0]}/scaling_driver" 2>/dev/null || true)"
+        fi
+        if _cpugov_is_active_pstate_driver "$driver"; then
+            printf 'powersave'
+        else
+            printf 'schedutil'
+        fi
+        return 0
+    fi
+
+    for cand in schedutil ondemand conservative powersave; do
+        ok="true"
+        for d in "${cpu_dirs[@]}"; do
+            avail_file="${d}/scaling_available_governors"
+            [[ -r "$avail_file" ]] || continue
+            avail_raw="$(tr -s '[:space:]' ' ' < "$avail_file" 2>/dev/null | sed 's/^ //; s/ $//' || true)"
+            [[ -n "$avail_raw" ]] || continue
+            case " ${avail_raw} " in
+                *" ${cand} "*) ;;
+                *)
+                    ok="false"
+                    break
+                    ;;
+            esac
+        done
+        if [[ "$ok" == "true" ]]; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+_cpugov_guard_static_powersave() {
+    local -a cpu_dirs=("$@")
+    local d driver min_khz min_mhz cpu_name
+    for d in "${cpu_dirs[@]}"; do
+        driver=""
+        [[ -r "${d}/scaling_driver" ]] && driver="$(tr -d '[:space:]' < "${d}/scaling_driver" 2>/dev/null || true)"
+        if _cpugov_is_active_pstate_driver "$driver"; then
+            continue
+        fi
+        min_khz=""
+        if [[ -r "${d}/scaling_min_freq" ]]; then
+            min_khz="$(tr -d '[:space:]' < "${d}/scaling_min_freq" 2>/dev/null || true)"
+        elif [[ -r "${d}/cpuinfo_min_freq" ]]; then
+            min_khz="$(tr -d '[:space:]' < "${d}/cpuinfo_min_freq" 2>/dev/null || true)"
+        fi
+        if [[ "$min_khz" =~ ^[0-9]+$ ]] && (( min_khz > 0 && min_khz < _CPUGOV_STATIC_POWERSAVE_MIN_SAFE_KHZ )); then
+            cpu_name="$(basename "$(dirname "$d")")"
+            min_mhz="$(_cpugov_khz_to_mhz "$min_khz")"
+            log_fatal "Refusing static 'powersave' fallback on ${cpu_name} (driver=${driver:-unknown}): scaling_min_freq=${min_mhz}MHz (${min_khz}kHz) is below ${_CPUGOV_STATIC_POWERSAVE_MIN_SAFE_KHZ}kHz and no dynamic eco governor (schedutil/ondemand/conservative) is exposed."
+        fi
+    done
+}
+
+_cpugov_write_live_governor() {
+    local sysfs_root="$1"
+    local target_gov="$2"
+    local ppd_profile="$3"
+    shift 3
+    local -a cpu_dirs=("$@")
+    local live_changed="false"
 
     # Align power-profiles-daemon first so it does not immediately overwrite sysfs writes
     if [[ "$sysfs_root" == "/sys" ]] && command -v powerprofilesctl >/dev/null 2>&1; then
@@ -411,12 +509,12 @@ _cpugov_apply() {
         cur_ppd="$(powerprofilesctl get 2>/dev/null || true)"
         if [[ -n "$cur_ppd" && "$cur_ppd" != "$ppd_profile" ]]; then
             if powerprofilesctl set "$ppd_profile" >/dev/null 2>&1; then
-                changed="true"
+                live_changed="true"
             fi
         fi
     fi
 
-    local gov_file cur_gov after_gov
+    local d cpu_name gov_file cur_gov after_gov
     for d in "${cpu_dirs[@]}"; do
         cpu_name="$(basename "$(dirname "$d")")"
         gov_file="${d}/scaling_governor"
@@ -429,13 +527,88 @@ _cpugov_apply() {
             if [[ "$after_gov" != "$target_gov" ]]; then
                 log_fatal "Governor write verification failed on ${cpu_name}: expected '${target_gov}', read back '${after_gov:-empty}'."
             fi
-            changed="true"
+            live_changed="true"
         fi
     done
 
+    [[ "$live_changed" == "true" ]]
+}
+
+_cpugov_apply() {
+    local sysfs_root="$1"
+    local etc_root="$2"
+    local mode="$3"
+    local persist="$4"
+    local force_unsafe="${5:-false}"
+
+    local -a cpu_dirs=()
+    local d
+    while IFS= read -r d; do
+        [[ -n "$d" ]] && cpu_dirs+=("$d")
+    done < <(_cpugov_discover_cpus "$sysfs_root")
+
+    if [[ ${#cpu_dirs[@]} -eq 0 ]]; then
+        log_fatal "No Linux cpufreq scaling_governor interface found under ${sysfs_root}/devices/system/cpu (kernel uses firmware-fixed clock or cpufreq driver is unloaded)."
+    fi
+
+    local detected_soc
+    detected_soc="$(_cpugov_detect_soc "$sysfs_root" "$etc_root")"
+
+    local target_gov ppd_profile avail_file avail_raw cpu_name
+    case "$mode" in
+        eco)
+            if [[ "$detected_soc" == "eswin/eic7700x" && "$force_unsafe" != "true" ]]; then
+                log_fatal "Refusing 'eco' governor on ESWIN EIC7700X (${detected_soc}): cpufreq-dt exposes a 24MHz crystal-bypass OPP ('powersave' causes 58x slowdown/starvation) and dynamic 'schedutil' hard-locks clk_pll_cpu on 6.12 vendor kernels. Keeping 'performance' (pass --force-unsafe on a non-production dev node with serial console to override)."
+            fi
+            ppd_profile="power-saver"
+            if ! target_gov="$(_cpugov_resolve_eco_governor "${cpu_dirs[@]}")"; then
+                avail_raw=""
+                if [[ -r "${cpu_dirs[0]}/scaling_available_governors" ]]; then
+                    avail_raw="$(tr -s '[:space:]' ' ' < "${cpu_dirs[0]}/scaling_available_governors" 2>/dev/null | sed 's/^ //; s/ $//' || true)"
+                fi
+                log_fatal "Kernel cpufreq driver does not expose an eco governor (expected one of: schedutil, ondemand, conservative, powersave; available: ${avail_raw:-none})."
+            fi
+            if [[ "$target_gov" == "powersave" && "$force_unsafe" != "true" ]]; then
+                _cpugov_guard_static_powersave "${cpu_dirs[@]}"
+            fi
+            ;;
+        perf)
+            target_gov="performance"
+            ppd_profile="performance"
+            # Fail fast before mutating any CPU if the kernel driver does not expose target_gov
+            for d in "${cpu_dirs[@]}"; do
+                avail_file="${d}/scaling_available_governors"
+                if [[ -r "$avail_file" ]]; then
+                    avail_raw="$(tr -s '[:space:]' ' ' < "$avail_file" 2>/dev/null | sed 's/^ //; s/ $//' || true)"
+                    if [[ -n "$avail_raw" ]]; then
+                        case " ${avail_raw} " in
+                            *" ${target_gov} "*) ;;
+                            *)
+                                cpu_name="$(basename "$(dirname "$d")")"
+                                log_fatal "Kernel cpufreq driver on ${cpu_name} does not expose '${target_gov}' governor (available: ${avail_raw})."
+                                ;;
+                        esac
+                    fi
+                fi
+            done
+            ;;
+        *)
+            log_fatal "Internal error: invalid cpugov mode '${mode}'."
+            ;;
+    esac
+
+    local changed="false"
     local scope_label="ephemeral"
+    [[ "$persist" == "true" ]] && scope_label="persistent"
+
+    # Safety invariant: ALWAYS apply and verify the live sysfs governor transition
+    # BEFORE writing or enabling boot persistence (`rvdk-cpugov.service` / procd).
+    # A faulty kernel DVFS transition must never leave an enabled unit on disk that
+    # could boot-loop the node after a hard reset.
+    if _cpugov_write_live_governor "$sysfs_root" "$target_gov" "$ppd_profile" "${cpu_dirs[@]}"; then
+        changed="true"
+    fi
     if [[ "$persist" == "true" ]]; then
-        scope_label="persistent"
         if _cpugov_persist_boot "$etc_root" "$target_gov" "$ppd_profile"; then
             changed="true"
         fi
@@ -455,6 +628,7 @@ main() {
     local mode=""
     local persist="true"
     local json_mode="false"
+    local force_unsafe="false"
     local orig_args=("$@")
 
     while [[ $# -gt 0 ]]; do
@@ -484,6 +658,10 @@ main() {
                 ;;
             --ephemeral|--live-only)
                 persist="false"
+                shift
+                ;;
+            --force-unsafe)
+                force_unsafe="true"
                 shift
                 ;;
             --json)
@@ -518,7 +696,7 @@ main() {
     local script_self="${BASH_SOURCE[0]:-}"
     rvdk_require_root "$script_self" ${orig_args[@]+"${orig_args[@]}"}
 
-    _cpugov_apply "$sysfs_root" "$etc_root" "$mode" "$persist"
+    _cpugov_apply "$sysfs_root" "$etc_root" "$mode" "$persist" "$force_unsafe"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

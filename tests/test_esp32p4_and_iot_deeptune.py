@@ -701,8 +701,11 @@ class TestExistingLayersIotDeepTuneParity:
 
         for txt in (eic_text, k1_text):
             assert "iot|edge-iot|sensor|mcu" in txt
-            assert "schedutil ondemand performance" in txt
             assert "pvrsrvkm" in txt
+        # K1 uses dynamic schedutil -> ondemand -> performance in iot mode;
+        # EIC7700X keeps performance pinned to avoid clk_pll_cpu DVFS lockups on 6.12 vendor kernels.
+        assert "schedutil ondemand performance" in k1_text
+        assert "dynamic DVFS guarded on clk_pll_cpu" in eic_text
 
         # Verify K1 preserves wireless/BT in iot mode and EIC7700X disables HDMI/DRM in iot mode
         assert "es_drm dw_hdmi_eswin dw_hdmi_cec" in eic_text

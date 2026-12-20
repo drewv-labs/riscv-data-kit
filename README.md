@@ -120,7 +120,7 @@ sudo rvdk os --user rvadmin --hostname rv-vf2 --nopasswd # OS normalization only
 sudo rvdk bsp                                            # Silicon BSP & PMU unlock only
 sudo rvdk deeptune --tune data                           # Multi-layer kernel tuning (data | ai | iot)
 sudo rvdk deeptune --board p4 --os esp-idf --tune iot --stage-dir /tmp/p4-stage
-sudo rvdk cpugov eco                                     # Toggle CPU governor (`eco`=powersave, `perf`=performance, `status`)
+sudo rvdk cpugov eco                                     # Toggle CPU governor (`eco`=schedutil/dynamic, `perf`=performance, `status`)
 rvdk quirk list                                          # List & toggle board hardware quirks (e.g. hdmi, fusb, c6-sdio)
 sudo rvdk uninstall                                      # Remove CLI & caches (add --purge to wipe /etc/rvdk & drop-ins)
 ```

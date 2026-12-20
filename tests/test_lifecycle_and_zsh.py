@@ -1150,16 +1150,24 @@ class TestCpuGovSubcommand:
         cpu_ids: list[int],
         initial_gov: str = "performance",
         available: str = "conservative ondemand userspace powersave performance schedutil",
+        driver: str = "cpufreq-dt",
+        min_khz: int = 375000,
+        max_khz: int = 1500000,
+        cur_khz: int | None = None,
     ) -> Path:
         sysfs = root / "sys"
+        eff_cur = max_khz if cur_khz is None else cur_khz
         for cid in cpu_ids:
             cdir = sysfs / "devices" / "system" / "cpu" / f"cpu{cid}" / "cpufreq"
             cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "scaling_driver").write_text(f"{driver}\n", encoding="utf-8")
             (cdir / "scaling_governor").write_text(f"{initial_gov}\n", encoding="utf-8")
             (cdir / "scaling_available_governors").write_text(f"{available}\n", encoding="utf-8")
-            (cdir / "scaling_cur_freq").write_text("1500000\n", encoding="utf-8")
-            (cdir / "scaling_min_freq").write_text("375000\n", encoding="utf-8")
-            (cdir / "scaling_max_freq").write_text("1500000\n", encoding="utf-8")
+            (cdir / "scaling_cur_freq").write_text(f"{eff_cur}\n", encoding="utf-8")
+            (cdir / "scaling_min_freq").write_text(f"{min_khz}\n", encoding="utf-8")
+            (cdir / "scaling_max_freq").write_text(f"{max_khz}\n", encoding="utf-8")
+            (cdir / "cpuinfo_min_freq").write_text(f"{min_khz}\n", encoding="utf-8")
+            (cdir / "cpuinfo_max_freq").write_text(f"{max_khz}\n", encoding="utf-8")
         return sysfs
 
     def test_eco_and_perf_toggle_idempotent_with_systemd_and_cpufrequtils(self, tmp_path: Path) -> None:
@@ -1182,18 +1190,18 @@ main {quoted_args}
 """
             return _run_bash(script)
 
-        # 1. Switch to eco (powersave)
+        # 1. Switch to eco on cpufreq-dt -> dynamic schedutil (never static powersave)
         res_eco = _run_cpugov("eco")
         assert res_eco.returncode == 0, res_eco.stderr
         assert "[OK]" in res_eco.stdout
-        assert "powersave" in res_eco.stdout
+        assert "schedutil" in res_eco.stdout
         for cid in range(4):
             gov = (sysfs / "devices/system/cpu" / f"cpu{cid}" / "cpufreq/scaling_governor").read_text(encoding="utf-8").strip()
-            assert gov == "powersave"
+            assert gov == "schedutil"
         unit = etc / "systemd/system/rvdk-cpugov.service"
         assert unit.is_file()
-        assert '"powersave"' in unit.read_text(encoding="utf-8")
-        assert 'GOVERNOR="powersave"' in (etc / "default/cpufrequtils").read_text(encoding="utf-8")
+        assert '"schedutil"' in unit.read_text(encoding="utf-8")
+        assert 'GOVERNOR="schedutil"' in (etc / "default/cpufrequtils").read_text(encoding="utf-8")
 
         # 2. Idempotent Pass-2 on eco -> [SKIP]
         res_eco_2 = _run_cpugov("eco")
@@ -1215,6 +1223,147 @@ main {quoted_args}
         res_perf_2 = _run_cpugov("perf")
         assert res_perf_2.returncode == 0, res_perf_2.stderr
         assert "[SKIP]" in res_perf_2.stdout
+
+    def test_eco_eic7700x_fail_fast_guard_and_live_before_persist_order(self, tmp_path: Path) -> None:
+        """Regression: EIC7700X fails fast on eco without touching sysfs/systemd; live write always precedes persistence."""
+        sysfs = self._make_fake_sysfs(
+            tmp_path,
+            [0, 1, 2, 3],
+            initial_gov="performance",
+            driver="cpufreq-dt",
+            min_khz=24000,
+            max_khz=1400000,
+        )
+        etc = tmp_path / "etc"
+        (etc / "systemd" / "system").mkdir(parents=True)
+        (etc / "rvdk").mkdir(parents=True)
+        (etc / "rvdk" / "kit.env").write_text('RVDK_SOC="eswin/eic7700x"\n', encoding="utf-8")
+
+        spy_bin = tmp_path / "bin"
+        spy_bin.mkdir()
+        spy_log = tmp_path / "systemctl.log"
+        spy_ctl = spy_bin / "systemctl"
+        spy_ctl.write_text(
+            f"""#!/usr/bin/env bash
+gov="$(cat "{sysfs}/devices/system/cpu/cpu0/cpufreq/scaling_governor" 2>/dev/null || echo unknown)"
+printf '%s|gov=%s\\n' "$*" "$gov" >> "{spy_log}"
+if [[ "$1" == "is-enabled" ]]; then
+    exit 1
+fi
+exit 0
+""",
+            encoding="utf-8",
+        )
+        spy_ctl.chmod(0o755)
+
+        def _run_with_spy(extra_env: str, *args: str) -> subprocess.CompletedProcess[str]:
+            quoted_args = " ".join(shlex.quote(a) for a in args)
+            script = f"""
+set -Eeuo pipefail
+export PATH="{spy_bin}:$PATH"
+source "{REPO_ROOT}/src/utils/cpugov.sh"
+rvdk_require_root() {{ :; }}
+export RVDK_CPUGOV_OS_OVERRIDE="Linux"
+export RVDK_CPUGOV_SYSFS_ROOT="{sysfs}"
+export RVDK_CPUGOV_ETC_ROOT="{etc}"
+{extra_env}
+_orig_persist="$(declare -f _cpugov_persist_boot)"
+eval "${{_orig_persist//\\$etc_root\\" == \\"\\/etc\\"/\\$etc_root\\" == \\"{etc}\\"}}"
+main {quoted_args}
+"""
+            return _run_bash(script)
+
+        # 1. Default `eco` on ESWIN EIC7700X MUST fail fast without touching sysfs or writing rvdk-cpugov.service
+        res_guard = _run_with_spy("", "eco")
+        assert res_guard.returncode != 0
+        assert "ESWIN EIC7700X" in res_guard.stderr
+        assert "clk_pll_cpu" in res_guard.stderr
+        assert (sysfs / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "performance"
+        assert not (etc / "systemd" / "system" / "rvdk-cpugov.service").exists()
+        assert not spy_log.exists()
+
+        # 2. `perf` still works cleanly on EIC7700X
+        res_perf_ok = _run_with_spy("", "perf", "--ephemeral")
+        assert res_perf_ok.returncode == 0, res_perf_ok.stderr
+
+        # 3. On a safe board (e.g. JH7110), live governor write MUST precede systemctl daemon-reload/enable
+        res_eco_safe = _run_with_spy('export RVDK_CPUGOV_SOC_OVERRIDE="starfive/jh7110"', "eco")
+        assert res_eco_safe.returncode == 0, res_eco_safe.stderr
+        assert (sysfs / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "schedutil"
+        eco_events = spy_log.read_text(encoding="utf-8").splitlines()
+        assert "daemon-reload|gov=schedutil" in eco_events, eco_events
+        assert "enable rvdk-cpugov.service|gov=schedutil" in eco_events, eco_events
+
+        # 4. Transition eco -> perf: live governor MUST rise to 'performance' BEFORE daemon-reload
+        spy_log.write_text("", encoding="utf-8")
+        res_perf = _run_with_spy('export RVDK_CPUGOV_SOC_OVERRIDE="starfive/jh7110"', "perf")
+        assert res_perf.returncode == 0, res_perf.stderr
+        assert (sysfs / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "performance"
+        perf_events = spy_log.read_text(encoding="utf-8").splitlines()
+        assert "daemon-reload|gov=performance" in perf_events, perf_events
+
+        # 5. Explicit --force-unsafe allows dev/serial-console override on EIC7700X
+        res_force = _run_with_spy("", "eco", "--ephemeral", "--force-unsafe")
+        assert res_force.returncode == 0, res_force.stderr
+        assert (sysfs / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "schedutil"
+
+    def test_eco_driver_fallbacks_and_sub_100mhz_powersave_guard(self, tmp_path: Path) -> None:
+        """Verify eco selects schedutil->ondemand->conservative->powersave and blocks static <100MHz lock."""
+        def _run(sysfs: Path, etc: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            quoted_args = " ".join(shlex.quote(a) for a in args)
+            script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/utils/cpugov.sh"
+rvdk_require_root() {{ :; }}
+export RVDK_CPUGOV_OS_OVERRIDE="Linux"
+export RVDK_CPUGOV_SYSFS_ROOT="{sysfs}"
+export RVDK_CPUGOV_ETC_ROOT="{etc}"
+main {quoted_args}
+"""
+            return _run_bash(script)
+
+        # 1. intel_pstate (active mode): powersave IS dynamic -> selects powersave
+        s_intel = self._make_fake_sysfs(
+            tmp_path / "intel", [0, 1], driver="intel_pstate", available="performance powersave", min_khz=800000, max_khz=5000000
+        )
+        e_intel = tmp_path / "etc_intel"
+        e_intel.mkdir()
+        r_intel = _run(s_intel, e_intel, "eco", "--ephemeral")
+        assert r_intel.returncode == 0, r_intel.stderr
+        assert (s_intel / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "powersave"
+
+        # 2. cpufreq-dt with ondemand (no schedutil) -> selects ondemand
+        s_ond = self._make_fake_sysfs(
+            tmp_path / "ond", [0], driver="cpufreq-dt", available="performance ondemand powersave", min_khz=24000, max_khz=1400000
+        )
+        r_ond = _run(s_ond, e_intel, "eco", "--ephemeral")
+        assert r_ond.returncode == 0, r_ond.stderr
+        assert (s_ond / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "ondemand"
+
+        # 3. cpufreq-dt with conservative only -> selects conservative
+        s_cons = self._make_fake_sysfs(
+            tmp_path / "cons", [0], driver="cpufreq-dt", available="performance conservative powersave", min_khz=24000, max_khz=1400000
+        )
+        r_cons = _run(s_cons, e_intel, "eco", "--ephemeral")
+        assert r_cons.returncode == 0, r_cons.stderr
+        assert (s_cons / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "conservative"
+
+        # 4. cpufreq-dt with ONLY performance+powersave and safe floor (375MHz) -> falls back to powersave
+        s_safe_ps = self._make_fake_sysfs(
+            tmp_path / "safe_ps", [0], driver="cpufreq-dt", available="performance powersave", min_khz=375000, max_khz=1500000
+        )
+        r_safe_ps = _run(s_safe_ps, e_intel, "eco", "--ephemeral")
+        assert r_safe_ps.returncode == 0, r_safe_ps.stderr
+        assert (s_safe_ps / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "powersave"
+
+        # 5. cpufreq-dt with ONLY performance+powersave and crystal-bypass 24MHz floor -> FAILS FAST
+        s_unsafe_ps = self._make_fake_sysfs(
+            tmp_path / "unsafe_ps", [0], driver="cpufreq-dt", available="performance powersave", min_khz=24000, max_khz=1400000
+        )
+        r_unsafe_ps = _run(s_unsafe_ps, e_intel, "eco", "--ephemeral")
+        assert r_unsafe_ps.returncode != 0
+        assert "24MHz" in r_unsafe_ps.stderr or "24000" in r_unsafe_ps.stderr
+        assert (s_unsafe_ps / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "performance"
 
     def test_ephemeral_mode_and_openwrt_procd_persistence(self, tmp_path: Path) -> None:
         sysfs = self._make_fake_sysfs(tmp_path, [0, 1], initial_gov="performance")
@@ -1240,7 +1389,7 @@ main {quoted_args}
         assert res_eph.returncode == 0, res_eph.stderr
         assert "[ephemeral]" in res_eph.stdout
         assert not (etc / "init.d" / "rvdk-cpugov").exists()
-        assert (sysfs / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "powersave"
+        assert (sysfs / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "schedutil"
 
         # Persistent perf creates executable OpenWrt procd init script
         res_procd = _run_cpugov("perf")
@@ -1253,7 +1402,7 @@ main {quoted_args}
     def test_status_unprivileged_via_bootstrap_and_fail_fast_guards(self, tmp_path: Path) -> None:
         import json
 
-        sysfs = self._make_fake_sysfs(tmp_path, [0, 2, 10], initial_gov="powersave")
+        sysfs = self._make_fake_sysfs(tmp_path, [0, 2, 10], initial_gov="schedutil")
         etc = tmp_path / "etc"
         etc.mkdir()
         env = dict(os.environ)
@@ -1274,13 +1423,13 @@ main {quoted_args}
         assert payload["schema_version"] == 1
         assert payload["available"] is True
         assert payload["mode"] == "eco"
-        assert payload["governor"] == "powersave"
+        assert payload["governor"] == "schedutil"
         assert payload["cpu_count"] == 3
         assert [c["cpu"] for c in payload["cpus"]] == ["cpu0", "cpu2", "cpu10"]
 
-        # 2. Fail fast if kernel does not expose requested governor
+        # 2. Fail fast if kernel does not expose any eco governor
         sysfs_limited = self._make_fake_sysfs(
-            tmp_path / "limited", [0], initial_gov="performance", available="performance schedutil"
+            tmp_path / "limited", [0], initial_gov="performance", available="performance userspace"
         )
         script_fail = f"""
 set -Eeuo pipefail
@@ -1293,7 +1442,7 @@ main eco
 """
         res_fail = _run_bash(script_fail)
         assert res_fail.returncode != 0
-        assert "does not expose 'powersave'" in res_fail.stderr
+        assert "does not expose" in res_fail.stderr
         assert (sysfs_limited / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(encoding="utf-8").strip() == "performance"
 
         # 3. Missing cpufreq sysfs -> status --json returns available:false, apply fails fast
