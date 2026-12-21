@@ -249,6 +249,14 @@ exec "$@"
 """,
         )
         _write_exe(bin_dir / "sync", "#!/usr/bin/env bash\nexit 0\n")
+        dd_log = tmp_path / "dd.log"
+        _write_exe(
+            bin_dir / "dd",
+            f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{dd_log}"
+exit 0
+""",
+        )
 
         zstd_log = tmp_path / "zstd.log"
         _write_exe(
@@ -301,6 +309,15 @@ rvdk_flash_main p550 usb /dev/disk4 --image "{src_img}" --sha256 "{src_sha}" -y
         assert stage_stamp.read_text(encoding="utf-8").strip() == f"{src_sha} {expected_staged_sha}"
         assert len(zstd_log.read_text(encoding="utf-8").splitlines()) == 1
         assert "-O ^metadata_csum_seed,^orphan_file" in mkfs_log.read_text(encoding="utf-8")
+        # macOS uboot_ext4 must build a local ext4 image first and stream with dd bs=4m (never 4K mkfs directly on /dev/rdisk*)
+        mkfs_line1 = mkfs_log.read_text(encoding="utf-8").splitlines()[0]
+        assert "/dev/rdisk4" not in mkfs_line1
+        assert "/dev/disk4" not in mkfs_line1
+        dd_lines = (tmp_path / "dd.log").read_text(encoding="utf-8").splitlines()
+        assert len(dd_lines) == 1
+        assert "of=/dev/rdisk4" in dd_lines[0] or "of=/dev/disk4" in dd_lines[0]
+        assert "bs=4m" in dd_lines[0]
+        assert list(stage_stamp.parent.glob(".rvdk-p550-ext4.*")) == []
 
         # 2. Valid re-run reuses cached image without re-decompressing and purges any stale internal stamp
         legacy_internal_stamp.write_text("stale\n", encoding="utf-8")

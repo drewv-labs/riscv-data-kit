@@ -3766,38 +3766,63 @@ PY
 
         [[ "$need_sudo" == "true" ]] && sudo -v
         if [[ "$os_type" == "Darwin" ]]; then
-            log_info "Unmounting ${block_dev} and building U-Boot ext4 filesystem (${fs_label})..."
-            _rvdk_darwin_unmount_disk "$block_dev"
+            # On macOS, running `mkfs.ext4 -d` directly against `/dev/rdiskN` emits millions
+            # of uncoalesced 4 KiB synchronous USB writes (~1.5 MB/s -> ~85 min for 7.8 GiB).
+            # Build the ext4 filesystem image on local SSD first, then stream sequentially at
+            # `bs=4m` with live progress via `_rvdk_flash_stream_raw`.
             _rvdk_flash_register_cleanup
-            local mkfs_err_log="" mkfs_attempt=1 mkfs_max=8 mkfs_rc=0
-            mkfs_err_log="$(mktemp "${TMPDIR:-/tmp}/rvdk_mkfs_err.XXXXXX")"
-            _RVDK_TMPFILES+=("$mkfs_err_log")
-            while (( mkfs_attempt <= mkfs_max )); do
-                : > "$mkfs_err_log"
-                mkfs_rc=0
-                {
-                    _rvdk_dev_priv "$raw_dev" "$mkfs_ext4" -F -b 4096 -L "$fs_label" \
-                        -O ^metadata_csum_seed,^orphan_file \
-                        -d "$stage_dir" \
-                        "$raw_dev" 2>&1 1>&3 | tee "$mkfs_err_log" >&2
-                } 3>&1 || mkfs_rc=$?
-                if (( mkfs_rc == 0 )); then
-                    break
+            local stage_bytes=0 _sf="" _sf_sz=""
+            while IFS= read -r _sf; do
+                [[ -n "$_sf" ]] || continue
+                _sf_sz="$(stat -f%z "$_sf" 2>/dev/null || wc -c < "$_sf" | tr -dc '0-9')"
+                [[ "$_sf_sz" =~ ^[0-9]+$ ]] && stage_bytes=$(( stage_bytes + _sf_sz ))
+            done < <(find "$stage_dir" -type f)
+
+            local ext4_overhead=$(( stage_bytes / 16 ))
+            (( ext4_overhead < 268435456 )) && ext4_overhead=268435456
+            local ext4_bytes=$(( stage_bytes + ext4_overhead ))
+            # Align up to 4 MiB boundary so `dd bs=4m` writes exact full blocks to /dev/rdiskN
+            ext4_bytes=$(( ((ext4_bytes + 4194303) / 4194304) * 4194304 ))
+            if (( disk_bytes > 0 && ext4_bytes > disk_bytes )); then
+                local clamped_bytes=$(( (disk_bytes / 4194304) * 4194304 ))
+                if (( clamped_bytes < stage_bytes + 67108864 )); then
+                    log_fatal "Target media (${media_name}) is too small for staged U-Boot ext4 payload (${stage_bytes} bytes)."
                 fi
-                if (( mkfs_attempt < mkfs_max )) && grep -qi "Resource busy" "$mkfs_err_log" 2>/dev/null; then
-                    log_warn "${raw_dev} returned Resource busy (macOS DiskArbitration/FSKit probe in flight); force-unmounting ${block_dev} and retrying (${mkfs_attempt}/${mkfs_max})..."
-                    _rvdk_darwin_unmount_disk "$block_dev" "true" || true
-                    sleep 0.5
-                    mkfs_attempt=$(( mkfs_attempt + 1 ))
-                    continue
-                fi
-                break
-            done
-            rm -f "$mkfs_err_log" 2>/dev/null || true
-            if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
-                _rvdk_untrack_tmpfile "$mkfs_err_log"
+                ext4_bytes="$clamped_bytes"
             fi
-            (( mkfs_rc == 0 )) || return "$mkfs_rc"
+            local ext4_blocks=$(( ext4_bytes / 4096 ))
+            local ext4_mib=$(( ext4_bytes / 1048576 ))
+
+            local ext4_tmp_base="${cache_dir}"
+            [[ -d "$ext4_tmp_base" && -w "$ext4_tmp_base" ]] || ext4_tmp_base="${TMPDIR:-/tmp}"
+            local tmp_ext4_img=""
+            tmp_ext4_img="$(mktemp "${ext4_tmp_base}/.rvdk-${board_tag}-ext4.XXXXXX")"
+            _RVDK_TMPFILES+=("$tmp_ext4_img")
+
+            log_info "Building local U-Boot ext4 image (${fs_label}, ${ext4_mib} MiB) before streaming..."
+            local mkfs_rc=0
+            "$mkfs_ext4" -F -b 4096 -m 0 -i 262144 -L "$fs_label" \
+                -O ^metadata_csum_seed,^orphan_file \
+                -d "$stage_dir" \
+                "$tmp_ext4_img" "$ext4_blocks" || mkfs_rc=$?
+            if (( mkfs_rc != 0 )); then
+                rm -f "$tmp_ext4_img" 2>/dev/null || true
+                if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+                    _rvdk_untrack_tmpfile "$tmp_ext4_img"
+                fi
+                return "$mkfs_rc"
+            fi
+
+            log_info "Unmounting ${block_dev} and streaming ${ext4_mib} MiB ext4 image to ${raw_dev} (bs=4m)..."
+            _rvdk_darwin_unmount_disk "$block_dev"
+            local stream_rc=0
+            _rvdk_flash_stream_raw "$os_type" "$block_dev" "$raw_dev" "$tmp_ext4_img" "4m" \
+                "of=${raw_dev}" "bs=4m" "status=progress" || stream_rc=$?
+            rm -f "$tmp_ext4_img" 2>/dev/null || true
+            if typeset -f _rvdk_untrack_tmpfile >/dev/null 2>&1; then
+                _rvdk_untrack_tmpfile "$tmp_ext4_img"
+            fi
+            (( stream_rc == 0 )) || return "$stream_rc"
             sync
             diskutil eject "$block_dev"
         else
