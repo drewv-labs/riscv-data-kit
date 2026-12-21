@@ -295,7 +295,7 @@ class TestFailFastUnpinnedPolicy:
         assert BUNDLE_CATALOG.is_file()
         doc = json.loads(BUNDLE_CATALOG.read_text(encoding="utf-8"))
         assert doc["schema_version"] == 1
-        assert doc["release_tag"] == "rvdk-v1"
+        assert doc["release_tag"] == "rvdk-v2"
         assert "postgresql" in doc["bundles"]
         assert "ntfy" in doc["bundles"]
 
@@ -304,14 +304,14 @@ class TestFailFastUnpinnedPolicy:
             json.dumps(
                 {
                     "schema_version": 1,
-                    "release_tag": "rvdk-v1",
+                    "release_tag": "rvdk-v2",
                     "bundles": {
                         "postgresql": {
                             "18.6": {
                                 "starfive-jh7110": {
                                     "bundle": "postgresql18-6-io_uring-starfive-jh7110.tar.zst",
                                     "sha256": VALID_TEST_SHA256,
-                                    "release_tag": "rvdk-v1",
+                                    "release_tag": "rvdk-v2",
                                 },
                                 "wrong-tag": {
                                     "bundle": "postgresql18-6-io_uring-wrong-tag.tar.zst",
@@ -325,7 +325,7 @@ class TestFailFastUnpinnedPolicy:
                                 "spacemit-k1": {
                                     "bundle": "ntfy-2.38.1-spacemit-k1.tar.zst",
                                     "sha256": ALT_TEST_SHA256,
-                                    "release_tag": "rvdk-v1",
+                                    "release_tag": "rvdk-v2",
                                 }
                             }
                         },
@@ -345,7 +345,7 @@ RVDK_BUNDLE_CATALOG="{cat_file}"
 printf 'HIT=%s\\n' "$(_pg_pinned_bundle_sha256 starfive-jh7110 postgresql18-6-io_uring-starfive-jh7110.tar.zst)"
 printf 'BAD_NAME=%s\\n' "$(_pg_pinned_bundle_sha256 starfive-jh7110 wrong.tar.zst)"
 printf 'BAD_TAG=%s\\n' "$(_pg_pinned_bundle_sha256 wrong-tag postgresql18-6-io_uring-wrong-tag.tar.zst)"
-printf 'MISS=%s\\n' "$(_pg_pinned_bundle_sha256 sifive-p550 postgresql18-6-io_uring-sifive-p550.tar.zst)"
+printf 'MISS=%s\\n' "$(_pg_pinned_bundle_sha256 spacemit-k1 postgresql18-6-io_uring-spacemit-k1.tar.zst)"
 """
         )
         assert pg_proc.returncode == 0, pg_proc.stderr
@@ -372,7 +372,7 @@ printf 'MISS=%s\\n' "$(_ntfy_pinned_bundle_sha256 sifive-p550 ntfy-2.38.1-sifive
 
     @pytest.mark.parametrize(
         "target_slug",
-        ["starfive-jh7110", "sifive-p550", "spacemit-k1", "riscv64-generic"],
+        ["spacemit-k1", "ultrarisc-dp1000", "riscv64-generic"],
     )
     def test_pg18_unpinned_target_falls_back_to_source_build_by_default(
         self,
@@ -387,7 +387,7 @@ printf 'MISS=%s\\n' "$(_ntfy_pinned_bundle_sha256 sifive-p550 ntfy-2.38.1-sifive
         repo_dir = pg_lib / "debs"
         repo_dir.mkdir(parents=True)
         bundle_name = f"postgresql18-6-io_uring-{target_slug}.tar.zst"
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
 
         script = f"""
 set -Eeuo pipefail
@@ -450,7 +450,7 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
         bundle_dir = ntfy_lib / "bundles"
         bundle_dir.mkdir(parents=True)
         bundle_name = f"ntfy-2.38.1-{target_slug}.tar.zst"
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
         local_bundle = bundle_dir / bundle_name
 
         script = f"""
@@ -519,8 +519,8 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
         pg_lib = tmp_path / "pgdg"
         repo_dir = pg_lib / "debs"
         repo_dir.mkdir(parents=True)
-        bundle_name = "postgresql18-6-io_uring-starfive-jh7110.tar.zst"
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        bundle_name = "postgresql18-6-io_uring-spacemit-k1.tar.zst"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
         bundle_url = custom_url or f"{release_base}/{bundle_name}"
         prebuilt_only = "true" if mode == "prebuilt_only" else "false"
 
@@ -530,7 +530,7 @@ source "{REPO_ROOT}/src/lib/common.sh"
 _REPO_ROOT="{REPO_ROOT}/src"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
-TARGET_SLUG="starfive-jh7110"
+TARGET_SLUG="spacemit-k1"
 BUNDLE_NAME="{bundle_name}"
 RVDK_RELEASE_BASE="{release_base}"
 BUNDLE_URL="{bundle_url}"
@@ -587,7 +587,7 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
         bundle_dir = ntfy_lib / "bundles"
         bundle_dir.mkdir(parents=True)
         bundle_name = "ntfy-2.38.1-starfive-jh7110.tar.zst"
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
         bundle_url = custom_url or f"{release_base}/{bundle_name}"
         local_bundle = bundle_dir / bundle_name
         prebuilt_only = "true" if mode == "prebuilt_only" else "false"
@@ -650,7 +650,7 @@ printf 'FORCE_BUILD=%s\\n' "$FORCE_BUILD"
         empty_sha = tmp_path / "empty.sha256"
         empty_sha.write_text("   \n", encoding="utf-8")
 
-        https_url = "https://example.test/releases/download/rvdk-v1/postgresql18-6-io_uring-starfive-jh7110.tar.zst"
+        https_url = "https://example.test/releases/download/rvdk-v2/postgresql18-6-io_uring-spacemit-k1.tar.zst"
         _make_curl_shim(
             bin_dir,
             curl_log,
@@ -671,9 +671,9 @@ set -Eeuo pipefail
 source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
-TARGET_SLUG="starfive-jh7110"
-BUNDLE_NAME="postgresql18-6-io_uring-starfive-jh7110.tar.zst"
-RVDK_RELEASE_BASE="https://example.test/releases/download/rvdk-v1"
+TARGET_SLUG="spacemit-k1"
+BUNDLE_NAME="postgresql18-6-io_uring-spacemit-k1.tar.zst"
+RVDK_RELEASE_BASE="https://example.test/releases/download/rvdk-v2"
 BUNDLE_URL="{https_url}"
 PG_PREBUILT_DEB_URL=""
 BUNDLE_SHA256=""
@@ -708,10 +708,10 @@ set -Eeuo pipefail
 source "{REPO_ROOT}/src/lib/common.sh"
 rvdk_prog() {{ :; }}
 PG_VERSION="18"
-TARGET_SLUG="starfive-jh7110"
-BUNDLE_NAME="postgresql18-6-io_uring-starfive-jh7110.tar.zst"
-RVDK_RELEASE_BASE="http://example.test/releases/download/rvdk-v1"
-BUNDLE_URL="http://example.test/releases/download/rvdk-v1/postgresql18-6-io_uring-starfive-jh7110.tar.zst"
+TARGET_SLUG="spacemit-k1"
+BUNDLE_NAME="postgresql18-6-io_uring-spacemit-k1.tar.zst"
+RVDK_RELEASE_BASE="http://example.test/releases/download/rvdk-v2"
+BUNDLE_URL="http://example.test/releases/download/rvdk-v2/postgresql18-6-io_uring-spacemit-k1.tar.zst"
 PG_PREBUILT_DEB_URL=""
 BUNDLE_SHA256=""
 ALLOW_REMOTE_SHA="true"
@@ -759,7 +759,7 @@ class TestPinnedSha256Verification:
         actual_sha = _build_archive(tmp_path, src_dir, archive_path)
         wrong_sha = ALT_TEST_SHA256 if actual_sha != ALT_TEST_SHA256 else VALID_TEST_SHA256
 
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
         bundle_name = "postgresql18-6-io_uring-starfive-jh7110.tar.zst"
         bundle_url = f"{release_base}/{bundle_name}"
         _make_curl_shim(bin_dir, curl_log, {bundle_url: archive_path})
@@ -867,7 +867,7 @@ rvdk_register_cleanup _rvdk_pg_cleanup
         actual_sha = _build_archive(tmp_path, src_dir, archive_path)
         wrong_sha = ALT_TEST_SHA256 if actual_sha != ALT_TEST_SHA256 else VALID_TEST_SHA256
 
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
         bundle_name = "ntfy-2.38.1-starfive-jh7110.tar.zst"
         bundle_url = f"{release_base}/{bundle_name}"
         _make_curl_shim(bin_dir, curl_log, {bundle_url: archive_path})
@@ -983,7 +983,7 @@ rvdk_register_cleanup _rvdk_ntfy_cleanup
         repo_dir = pg_lib / "debs"
         repo_dir.mkdir(parents=True)
         bundle_name = "postgresql18-6-io_uring-starfive-jh7110.tar.zst"
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
 
         proc = _run_bash(
             f"""
@@ -1089,7 +1089,7 @@ class TestPg18IsolatedStaging:
         archive_path = tmp_path / "malicious.tar.zst"
         archive_sha = _build_archive(tmp_path, src_dir, archive_path)
 
-        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1"
+        release_base = "https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2"
         bundle_name = "postgresql18-6-io_uring-starfive-jh7110.tar.zst"
         bundle_url = f"{release_base}/{bundle_name}"
         _make_curl_shim(bin_dir, curl_log, {bundle_url: archive_path})

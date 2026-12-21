@@ -90,14 +90,14 @@ def test_hailo_catalog_lookup_matches_kernel_slug(tmp_path: Path) -> None:
         json.dumps(
             {
                 "schema_version": 1,
-                "release_tag": "rvdk-v1",
+                "release_tag": "rvdk-v2",
                 "bundles": {
                     "hailo": {
                         "4.24.0": {
                             "spacemit-k1-6.6.63-ky": {
                                 "bundle": "hailo-4.24.0-spacemit-k1-6.6.63-ky.tar.zst",
                                 "sha256": sha,
-                                "release_tag": "rvdk-v1",
+                                "release_tag": "rvdk-v2",
                             }
                         }
                     }

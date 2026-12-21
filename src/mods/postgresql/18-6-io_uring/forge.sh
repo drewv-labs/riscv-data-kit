@@ -166,7 +166,7 @@ BUNDLE_SHA256="${PG_PREBUILT_SHA256:-}"
 ALLOW_CIDR="${PG_ALLOW_CIDR:-${RVDK_ALLOW_CIDR:-}}"
 AUTO_SUBNET="false"
 PG_LISTEN="${PG_LISTEN_ADDRESSES:-}"
-RVDK_RELEASE_BASE="${RVDK_RELEASE_BASE:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1}"
+RVDK_RELEASE_BASE="${RVDK_RELEASE_BASE:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2}"
 CLI_SOC=""
 CLI_BOARD=""
 EXPLICIT_DATA_MOUNT=""
@@ -371,7 +371,7 @@ LOCAL_REPO_DIR="${PG_LIB_ROOT}/debs"
 LOCAL_LIST="/etc/apt/sources.list.d/rvdk-local-pgdg.list"
 WANT_LOCAL_LIST="deb [trusted=yes check-date=no lang=none] file://${LOCAL_REPO_DIR} ./"
 
-# Official rvdk-v1 release bundle SHA-256 registry backed by catalog/bundles.json,
+# Official rvdk-v2 release bundle SHA-256 registry backed by catalog/bundles.json,
 # with an embedded fallback for standalone bundled execution.
 # Returns empty when a target/bundle has no published pinned digest recorded yet.
 _pg_pinned_bundle_sha256() {
@@ -402,8 +402,8 @@ if isinstance(data, dict) and data.get("schema_version") == 1:
             if isinstance(ver_map, dict):
                 entry = ver_map.get(slug)
                 if isinstance(entry, dict):
-                    rel_tag = entry.get("release_tag", data.get("release_tag", "rvdk-v1"))
-                    if entry.get("bundle") == want_bundle and rel_tag == "rvdk-v1":
+                    rel_tag = entry.get("release_tag", data.get("release_tag", "rvdk-v2"))
+                    if entry.get("bundle") == want_bundle and rel_tag == "rvdk-v2":
                         sha = entry.get("sha256", "")
                         if isinstance(sha, str) and sha:
                             print(sha.strip())
@@ -416,7 +416,7 @@ PY
                 --arg bname "$bundle_name" \
                 'if .schema_version == 1 then
                     ((.bundles.postgresql[$ver][$slug] // .bundles["postgresql/18-6-io_uring"][$ver][$slug]) // empty) as $e
-                    | if ($e | type) == "object" and $e.bundle == $bname and (($e.release_tag // .release_tag // "rvdk-v1") == "rvdk-v1") then
+                    | if ($e | type) == "object" and $e.bundle == $bname and (($e.release_tag // .release_tag // "rvdk-v2") == "rvdk-v2") then
                         ($e.sha256 // empty)
                       else empty end
                  else empty end' "$catalog_file" 2>/dev/null || true)"
@@ -428,8 +428,13 @@ PY
     fi
 
     case "${target_slug}:${bundle_name}" in
-        # Standalone embedded fallback for verified rvdk-v1 release digests:
-        # <target_slug>:<bundle_name>) printf '%s\n' '<64-char lowercase hex>' ;;
+        # Standalone embedded fallback for verified rvdk-v2 release digests:
+        sifive-p550:postgresql18-6-io_uring-sifive-p550.tar.zst)
+            printf 'bd9abebda6d0990f95552e22698658e3cad6cf6518b57071e1b4f45fd346a59d\n'
+            ;;
+        starfive-jh7110:postgresql18-6-io_uring-starfive-jh7110.tar.zst)
+            printf 'e037bdc7a3434f2c8aa63b48d7d4d85171ce53b0321d36e4a5950e5d8dc03f34\n'
+            ;;
         *)
             printf ''
             ;;
@@ -721,7 +726,7 @@ else
 
         if [[ "$HAVE_VERIFIED_LOCAL_DEBS" == "false" ]]; then
             EXPECTED_BUNDLE_SHA="$(printf '%s' "$BUNDLE_SHA256" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')"
-            if [[ -z "$EXPECTED_BUNDLE_SHA" && -z "${PG_PREBUILT_DEB_URL:-}" && "${RVDK_RELEASE_BASE%/}" == */rvdk-v1 ]]; then
+            if [[ -z "$EXPECTED_BUNDLE_SHA" && -z "${PG_PREBUILT_DEB_URL:-}" && "${RVDK_RELEASE_BASE%/}" == */rvdk-v2 ]]; then
                 EXPECTED_BUNDLE_SHA="$(_pg_pinned_bundle_sha256 "$TARGET_SLUG" "$BUNDLE_NAME" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')"
             fi
             if [[ -z "$EXPECTED_BUNDLE_SHA" && "$ALLOW_REMOTE_SHA" != "true" && "$SKIP_BUNDLE_SHA" != "true" ]]; then

@@ -975,14 +975,14 @@ class TestBundleCatalogAndSudoAllowlistCI:
             json.dumps(
                 {
                     "schema_version": 1,
-                    "release_tag": "rvdk-v1",
+                    "release_tag": "rvdk-v2",
                     "bundles": {
                         "postgresql": {
                             "18.6": {
                                 "debian-13-riscv64": {
                                     "bundle": "rvdk-pg18.6-debian-13-riscv64.tar.zst",
                                     "sha256": VALID_SHA256,
-                                    "release_tag": "rvdk-v1",
+                                    "release_tag": "rvdk-v2",
                                 }
                             }
                         }

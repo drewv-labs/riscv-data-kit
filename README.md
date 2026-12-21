@@ -138,8 +138,8 @@ sudo rvdk mods/nvme-4kn --device /dev/nvme0n1 --mount /mnt/nvme_data
 sudo rvdk storage status
 sudo rvdk storage grow --lv lv_data --gb 50
 
-# Install silicon-tuned PostgreSQL 18.7 with io_uring & Sv39 HugePages (use --bundle-sha256 <hex64> or --allow-remote-sha256 for unpinned bundles)
-sudo rvdk postgresql --data-mount /mnt/nvme_data --allow-remote-sha256
+# Install silicon-tuned PostgreSQL 18.7 with io_uring & Sv39 HugePages (pinned SHA-256 bundles in rvdk-v2; use --bundle-sha256 <hex64> or --allow-remote-sha256 for unpinned targets)
+sudo rvdk postgresql --data-mount /mnt/nvme_data
 
 # Or force a reproducible cold source compile on-device (PG 18.7 io_uring or PG 19.0 base defaults)
 sudo rvdk postgresql --force-build

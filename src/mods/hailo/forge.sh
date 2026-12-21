@@ -141,7 +141,7 @@ ALLOW_REMOTE_SHA="false"
 SKIP_BUNDLE_SHA="false"
 BUNDLE_SHA256="${HAILO_PREBUILT_SHA256:-}"
 BUNDLE_OUT_DIR=""
-RVDK_RELEASE_BASE="${RVDK_RELEASE_BASE:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1}"
+RVDK_RELEASE_BASE="${RVDK_RELEASE_BASE:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2}"
 CLI_SOC=""
 CLI_BOARD=""
 
@@ -376,7 +376,7 @@ BUNDLE_URL="${HAILO_PREBUILT_URL:-${RVDK_RELEASE_BASE}/${BUNDLE_NAME}}"
 LOCAL_BUNDLE="${BUNDLE_DIR}/${BUNDLE_NAME}"
 LOCAL_BUNDLE_SHA="${LOCAL_BUNDLE}.sha256"
 
-# Official rvdk-v1 release bundle SHA-256 registry backed by catalog/bundles.json,
+# Official rvdk-v2 release bundle SHA-256 registry backed by catalog/bundles.json,
 # with an embedded fallback for standalone bundled execution.
 _hailo_pinned_bundle_sha256() {
     local catalog_slug="${1:-${CATALOG_SLUG:-}}"
@@ -406,8 +406,8 @@ if isinstance(data, dict) and data.get("schema_version") == 1:
             if isinstance(ver_map, dict):
                 entry = ver_map.get(slug)
                 if isinstance(entry, dict):
-                    rel_tag = entry.get("release_tag", data.get("release_tag", "rvdk-v1"))
-                    if entry.get("bundle") == want_bundle and rel_tag == "rvdk-v1":
+                    rel_tag = entry.get("release_tag", data.get("release_tag", "rvdk-v2"))
+                    if entry.get("bundle") == want_bundle and rel_tag == "rvdk-v2":
                         sha = entry.get("sha256", "")
                         if isinstance(sha, str) and sha:
                             print(sha.strip())
@@ -420,7 +420,7 @@ PY
                 --arg bname "$bundle_name" \
                 'if .schema_version == 1 then
                     ((.bundles.hailo[$ver][$slug] // .bundles["mods/hailo"][$ver][$slug]) // empty) as $e
-                    | if ($e | type) == "object" and $e.bundle == $bname and (($e.release_tag // .release_tag // "rvdk-v1") == "rvdk-v1") then
+                    | if ($e | type) == "object" and $e.bundle == $bname and (($e.release_tag // .release_tag // "rvdk-v2") == "rvdk-v2") then
                         ($e.sha256 // empty)
                       else empty end
                  else empty end' "$catalog_file" 2>/dev/null || true)"
@@ -432,7 +432,7 @@ PY
     fi
 
     case "${catalog_slug}:${bundle_name}" in
-        # Standalone embedded fallback for verified rvdk-v1 release digests:
+        # Standalone embedded fallback for verified rvdk-v2 release digests:
         spacemit-k1-6.6.63-ky:hailo-4.24.0-spacemit-k1-6.6.63-ky.tar.zst)
             printf 'f3a452896526597bc16ceff93578470f78f7be5c8b85121f89d21f096f229775\n'
             ;;
@@ -601,7 +601,7 @@ else
             if [[ -z "$EXPECTED_LOCAL_SHA" && -f "$LOCAL_BUNDLE_SHA" ]]; then
                 EXPECTED_LOCAL_SHA="$(awk '{print tolower($1); exit}' "$LOCAL_BUNDLE_SHA")"
             fi
-            if [[ -z "$EXPECTED_LOCAL_SHA" && -z "${HAILO_PREBUILT_URL:-}" && "${RVDK_RELEASE_BASE%/}" == */rvdk-v1 ]]; then
+            if [[ -z "$EXPECTED_LOCAL_SHA" && -z "${HAILO_PREBUILT_URL:-}" && "${RVDK_RELEASE_BASE%/}" == */rvdk-v2 ]]; then
                 EXPECTED_LOCAL_SHA="$(_hailo_pinned_bundle_sha256 "$CATALOG_SLUG" "$BUNDLE_NAME" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')"
             fi
             if [[ "$EXPECTED_LOCAL_SHA" =~ ^[0-9a-f]{64}$ ]]; then
@@ -614,7 +614,7 @@ else
 
         if [[ "$HAVE_VERIFIED_LOCAL" == "false" ]]; then
             EXPECTED_BUNDLE_SHA="$(printf '%s' "$BUNDLE_SHA256" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')"
-            if [[ -z "$EXPECTED_BUNDLE_SHA" && -z "${HAILO_PREBUILT_URL:-}" && "${RVDK_RELEASE_BASE%/}" == */rvdk-v1 ]]; then
+            if [[ -z "$EXPECTED_BUNDLE_SHA" && -z "${HAILO_PREBUILT_URL:-}" && "${RVDK_RELEASE_BASE%/}" == */rvdk-v2 ]]; then
                 EXPECTED_BUNDLE_SHA="$(_hailo_pinned_bundle_sha256 "$CATALOG_SLUG" "$BUNDLE_NAME" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')"
             fi
             if [[ -z "$EXPECTED_BUNDLE_SHA" && "$ALLOW_REMOTE_SHA" != "true" && "$SKIP_BUNDLE_SHA" != "true" ]]; then

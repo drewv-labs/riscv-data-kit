@@ -1,10 +1,42 @@
 {
   "schema_version": 1,
-  "release_tag": "rvdk-v1",
+  "release_tag": "rvdk-v2",
   "bundles": {
     "postgresql": {
-      "18.6": {},
-      "18.7": {},
+      "18.6": {
+        "sifive-p550": {
+          "bundle": "postgresql18-6-io_uring-sifive-p550.tar.zst",
+          "sha256": "bd9abebda6d0990f95552e22698658e3cad6cf6518b57071e1b4f45fd346a59d",
+          "release_tag": "rvdk-v2"
+        },
+        "starfive-jh7110": {
+          "bundle": "postgresql18-6-io_uring-starfive-jh7110.tar.zst",
+          "sha256": "e037bdc7a3434f2c8aa63b48d7d4d85171ce53b0321d36e4a5950e5d8dc03f34",
+          "release_tag": "rvdk-v2"
+        }
+      },
+      "18.7": {
+        "sifive-p550": {
+          "bundle": "postgresql18-7-io_uring-sifive-p550.tar.zst",
+          "sha256": "32b17e41811e7272f4fba0ce157205bbbeb14cc02ccb70630dfcde73bb790a7a",
+          "release_tag": "rvdk-v2"
+        },
+        "spacemit-k1": {
+          "bundle": "postgresql18-7-io_uring-spacemit-k1.tar.zst",
+          "sha256": "21cce21eea981b6be7adf61776923a62994a2393516968f4dcadc401522fb62d",
+          "release_tag": "rvdk-v2"
+        },
+        "starfive-jh7110": {
+          "bundle": "postgresql18-7-io_uring-starfive-jh7110.tar.zst",
+          "sha256": "4cb1989dadae3a5c4ffd18601dfc00d8d255f3c6874ed916275c24d05891f4e9",
+          "release_tag": "rvdk-v2"
+        },
+        "ultrarisc-dp1000": {
+          "bundle": "postgresql18-7-io_uring-ultrarisc-dp1000.tar.zst",
+          "sha256": "1113652c6338d7477e36a4cce4d39c906af6f0b8ef1ffda9cca1b6399bba7c71",
+          "release_tag": "rvdk-v2"
+        }
+      },
       "19.0": {}
     },
     "ntfy": {
@@ -15,12 +47,12 @@
         "spacemit-k1-6.6.63-ky": {
           "bundle": "hailo-4.24.0-spacemit-k1-6.6.63-ky.tar.zst",
           "sha256": "f3a452896526597bc16ceff93578470f78f7be5c8b85121f89d21f096f229775",
-          "release_tag": "rvdk-v1"
+          "release_tag": "rvdk-v2"
         },
         "starfive-jh7110-6.12.5-starfive": {
           "bundle": "hailo-4.24.0-starfive-jh7110-6.12.5-starfive.tar.zst",
           "sha256": "bb55525439ef31172131099340e4005e4bdafbbba5ba2b4a636736d6ead031e0",
-          "release_tag": "rvdk-v1"
+          "release_tag": "rvdk-v2"
         }
       }
     }

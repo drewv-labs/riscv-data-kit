@@ -276,14 +276,14 @@ printf 'VERIFIED=%s\\n' "$HAVE_VERIFIED_LOCAL_DEBS"
             json.dumps(
                 {
                     "schema_version": 1,
-                    "release_tag": "rvdk-v1",
+                    "release_tag": "rvdk-v2",
                     "bundles": {
                         "postgresql": {
                             ver: {
                                 "starfive-jh7110": {
                                     "bundle": bundle_name,
                                     "sha256": sha,
-                                    "release_tag": "rvdk-v1",
+                                    "release_tag": "rvdk-v2",
                                 }
                             }
                         }
@@ -315,6 +315,36 @@ _pg_pinned_bundle_sha256 "starfive-jh7110" "wrong-bundle.tar.zst" "{cat}"
         )
         assert proc_bad.returncode == 0, proc_bad.stderr
         assert proc_bad.stdout.strip() == ""
+
+    def test_rvdk_v2_pinned_digests_match_catalog_and_embedded_fallback(self) -> None:
+        doc = json.loads(BUNDLE_CATALOG.read_text(encoding="utf-8"))
+        assert doc["release_tag"] == "rvdk-v2"
+        expected = [
+            (REPO_ROOT / "src" / "mods" / "postgresql" / "18-6-io_uring" / "forge.sh", "18.6", "sifive-p550"),
+            (REPO_ROOT / "src" / "mods" / "postgresql" / "18-6-io_uring" / "forge.sh", "18.6", "starfive-jh7110"),
+            (PG187_FORGE, "18.7", "sifive-p550"),
+            (PG187_FORGE, "18.7", "spacemit-k1"),
+            (PG187_FORGE, "18.7", "starfive-jh7110"),
+            (PG187_FORGE, "18.7", "ultrarisc-dp1000"),
+        ]
+        for forge_path, ver, slug in expected:
+            entry = doc["bundles"]["postgresql"][ver][slug]
+            assert entry["release_tag"] == "rvdk-v2"
+            bundle_name = entry["bundle"]
+            expected_sha = entry["sha256"]
+            fn_src = _extract_bash_function(forge_path, "_pg_pinned_bundle_sha256")
+            proc = _run_bash(
+                f"""
+set -Eeuo pipefail
+PG_CATALOG_VERSION="{ver}"
+{fn_src}
+printf 'CAT=%s\\n' "$(_pg_pinned_bundle_sha256 "{slug}" "{bundle_name}" "{BUNDLE_CATALOG}")"
+printf 'EMB=%s\\n' "$(_pg_pinned_bundle_sha256 "{slug}" "{bundle_name}" "/nonexistent/bundles.json")"
+"""
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert f"CAT={expected_sha}\n" in proc.stdout
+            assert f"EMB={expected_sha}\n" in proc.stdout
 
 
 class TestPostgresql19BaseDefaultsInvariants:

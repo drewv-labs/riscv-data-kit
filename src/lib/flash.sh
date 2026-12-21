@@ -3313,7 +3313,7 @@ PY
             cache_dir="${XDG_CACHE_HOME:-${REAL_HOME}/.cache}/rvdk"
         fi
     fi
-    local mirror_url="${RVDK_MIRROR_URL:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v1}"
+    local mirror_url="${RVDK_MIRROR_URL:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2}"
     [[ "$min_size_gib" =~ ^[0-9]+$ ]] || min_size_gib=8
     [[ "$min_image_mib" =~ ^[1-9][0-9]*$ ]] || min_image_mib=100
     [[ "$max_safe_gib" =~ ^[1-9][0-9]*$ ]] || max_safe_gib=256
@@ -3558,28 +3558,45 @@ PY
     elif [[ -n "$manifest_parts" ]]; then
         [[ -z "$default_img" ]] && log_fatal "Multi-part manifest for ${board_id} (${medium}) requires target 'image' filename."
         mkdir -p "$cache_dir"
-        local part_line p_name p_url p_sha p_path first_part_path=""
+        local part_line p_name p_url p_sha p_path p_primary_url p_active_url first_part_path=""
         local combined_sha_input=""
         while IFS= read -r part_line; do
             [[ -n "$part_line" ]] || continue
             IFS='|' read -r p_name p_url p_sha <<< "$part_line"
             p_path="${cache_dir}/${p_name}"
+            p_primary_url="${mirror_url}/${p_name}"
+            p_active_url="$p_primary_url"
             [[ -z "$first_part_path" ]] && first_part_path="$p_path"
             if [[ -f "$p_path" ]]; then
                 log_ok "Found cached volume: ${p_path}"
             else
-                log_info "Downloading ${p_url}..."
-                if ! _rvdk_flash_download_to_part "$p_url" "${p_path}.part"; then
+                log_info "Downloading ${p_primary_url}..."
+                if _rvdk_flash_download_to_part "$p_primary_url" "${p_path}.part"; then
+                    mv -f "${p_path}.part" "$p_path"
+                    _RVDK_FLASH_PART_FILE=""
+                    chown "$REAL_USER" "$p_path" 2>/dev/null || true
+                    log_ok "Cached volume      : ${p_path}"
+                elif [[ -n "$p_url" && "$p_url" != "$p_primary_url" ]]; then
                     rm -f "${p_path}.part" 2>/dev/null || true
                     _RVDK_FLASH_PART_FILE=""
-                    log_fatal "Failed to download volume ${p_url}."
+                    log_warn "Primary mirror unreachable; falling back to ${p_url}..."
+                    p_active_url="$p_url"
+                    if ! _rvdk_flash_download_to_part "$p_url" "${p_path}.part"; then
+                        rm -f "${p_path}.part" 2>/dev/null || true
+                        _RVDK_FLASH_PART_FILE=""
+                        log_fatal "Failed to download volume ${p_url}."
+                    fi
+                    mv -f "${p_path}.part" "$p_path"
+                    _RVDK_FLASH_PART_FILE=""
+                    chown "$REAL_USER" "$p_path" 2>/dev/null || true
+                    log_ok "Cached fallback volume: ${p_path}"
+                else
+                    rm -f "${p_path}.part" 2>/dev/null || true
+                    _RVDK_FLASH_PART_FILE=""
+                    log_fatal "Failed to download volume ${p_primary_url}."
                 fi
-                mv -f "${p_path}.part" "$p_path"
-                _RVDK_FLASH_PART_FILE=""
-                chown "$REAL_USER" "$p_path" 2>/dev/null || true
-                log_ok "Cached volume      : ${p_path}"
             fi
-            _rvdk_flash_verify_sha256 "$p_path" "${p_path}.sha256" "${p_url}.sha256" "$p_sha" "$skip_sha256" "$REAL_USER" "$allow_remote_sha256" "true"
+            _rvdk_flash_verify_sha256 "$p_path" "${p_path}.sha256" "${p_active_url}.sha256" "$p_sha" "$skip_sha256" "$REAL_USER" "$allow_remote_sha256" "true"
             combined_sha_input+="${p_sha:-$(rvdk_sha256_file "$p_path")} ${p_name}"$'\n'
         done <<< "$manifest_parts"
 
