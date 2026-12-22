@@ -1013,6 +1013,7 @@ class TestZshEntrypoints:
         "argv",
         [
             ["bootstrap.sh", "--help"],
+            ["src/utils/reset.sh", "--dry-run"],
             ["src/utils/uninstall.sh", "--dry-run"],
             ["src/utils/storage.sh", "--help"],
             ["src/utils/purge-user.sh", "--help"],
@@ -1035,6 +1036,7 @@ class TestZshEntrypoints:
             "bootstrap.sh",
             "install-cli.sh",
             "src/utils/storage.sh",
+            "src/utils/reset.sh",
             "src/utils/uninstall.sh",
             "src/utils/purge-user.sh",
             "src/utils/cpugov.sh",
@@ -1470,3 +1472,283 @@ main eco
         )
         assert proc_mac.returncode != 0
         assert "requires a Linux target node" in proc_mac.stderr
+
+
+class TestResetSubcommand:
+    def test_bootstrap_dispatches_reset_help_and_dry_run_unprivileged(
+        self, tmp_path: Path
+    ) -> None:
+        proc_help = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "reset", "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_help.returncode == 0, proc_help.stderr
+        assert "sudo rvdk reset" in proc_help.stdout
+        assert "--keep-pg-cache" in proc_help.stdout
+        assert "Unknown argument" not in proc_help.stderr
+
+        fake_root = tmp_path / "root"
+        (fake_root / "etc" / "rvdk").mkdir(parents=True)
+        (fake_root / "etc" / "rvdk" / "deeptune.env").write_text("RVDK_TUNE=data\n", encoding="utf-8")
+        env = os.environ.copy()
+        env["RVDK_RESET_OS"] = "Linux"
+        env["RVDK_RESET_ROOT"] = str(fake_root)
+        proc_dry = subprocess.run(
+            ["bash", str(REPO_ROOT / "bootstrap.sh"), "reset", "--dry-run"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_dry.returncode == 0, proc_dry.stderr
+        assert "[DRY-RUN] Would remove:" in proc_dry.stdout
+        assert "deeptune.env" in proc_dry.stdout
+        assert (fake_root / "etc" / "rvdk" / "deeptune.env").is_file()
+
+    @pytest.mark.parametrize("bad_dir", ["/", "/etc", "/var/lib", "relative/path"])
+    def test_reset_rejects_unsafe_root_and_state_dirs(self, bad_dir: str) -> None:
+        env = os.environ.copy()
+        env["RVDK_RESET_ROOT"] = bad_dir
+        proc = _run_bash(f'"{REPO_ROOT}/src/utils/reset.sh" --dry-run', env=env)
+        assert proc.returncode != 0
+        assert "Unsafe RVDK_RESET_ROOT" in proc.stderr
+
+    def test_reset_rejects_symlinked_reset_root(self, tmp_path: Path) -> None:
+        real_dir = tmp_path / "real-root"
+        real_dir.mkdir()
+        link_dir = tmp_path / "link-root"
+        link_dir.symlink_to(real_dir)
+        env = os.environ.copy()
+        env["RVDK_RESET_ROOT"] = str(link_dir)
+        proc = _run_bash(f'"{REPO_ROOT}/src/utils/reset.sh" --dry-run', env=env)
+        assert proc.returncode != 0
+        assert "Unsafe RVDK_RESET_ROOT" in proc.stderr
+
+    def test_reset_live_teardown_preserves_safety_boundaries_and_is_idempotent(
+        self, tmp_path: Path
+    ) -> None:
+        fake_root = tmp_path / "root"
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        call_log = tmp_path / "calls.log"
+        pg_purged_marker = tmp_path / "pg_purged"
+
+        def _mkfile(rel: str, content: str = "x\n") -> Path:
+            p = fake_root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+            return p
+
+        # Artifacts that MUST be removed / reset
+        pg_etc = _mkfile("etc/postgresql/18/main/postgresql.conf")
+        pg_common = _mkfile("etc/postgresql-common/createcluster.conf")
+        pg_lib = _mkfile("var/lib/postgresql/18/main/PG_VERSION", "18\n")
+        pg_log = _mkfile("var/log/postgresql/postgresql-18-main.log")
+        pg_cache = _mkfile("var/lib/rvdk/pgdg-riscv64/debs/postgresql-18.deb")
+        pgdg_list = _mkfile("etc/apt/sources.list.d/pgdg.list")
+        local_pgdg_18 = _mkfile("etc/apt/sources.list.d/rvdk-local-pgdg.list")
+        local_pgdg_19 = _mkfile("etc/apt/sources.list.d/rvdk-local-pgdg-19.list")
+        pgdg_key = _mkfile("usr/share/postgresql-common/pgdg/apt.postgresql.org.asc")
+        apt_stale_cache = _mkfile("var/lib/apt/lists/_var_lib_rvdk_pgdg-riscv64_debs_._Packages")
+        needrestart = _mkfile("etc/needrestart/conf.d/90-rvdk-stateful.conf")
+        mosq_conf = _mkfile("etc/mosquitto/conf.d/99-rvdk-broker.conf")
+        exports_rvdk = _mkfile("etc/exports.d/rvdk-vaults.exports")
+        mosq_dropin = _mkfile("etc/systemd/system/mosquitto.service.d/90-rvdk-runtime.conf")
+        pg_dropin = _mkfile("etc/systemd/system/postgresql@.service.d/90-rvdk-qos.conf")
+        ganesha_dropin = _mkfile("etc/systemd/system/nfs-ganesha.service.d/90-rvdk-qos.conf")
+        nfs_dropin = _mkfile("etc/systemd/system/nfs-server.service.d/90-rvdk-qos.conf")
+        ntfy_dropin = _mkfile("etc/systemd/system/ntfy.service.d/90-rvdk-runtime.conf")
+        thp_unit = _mkfile("etc/systemd/system/rvdk-thp-tune.service")
+        ganesha_conf = _mkfile(
+            "etc/ganesha/ganesha.conf",
+            "# DREW-V Labs // RVDK Userspace NFSv4 Vault Exporter\nEXPORT {}\n",
+        )
+        sysctl_iouring = _mkfile("etc/sysctl.d/89-rvdk-io-uring.conf")
+        sysctl_hp = _mkfile("etc/sysctl.d/90-rvdk-pg18-hugepages.conf")
+        sysctl_dt = _mkfile("etc/sysctl.d/95-rvdk-deeptune.conf")
+        udev_dt = _mkfile("etc/udev/rules.d/95-rvdk-deeptune-io.rules")
+        udev_titan = _mkfile("etc/udev/rules.d/60-rvdk-titan-nvme.rules")
+        dt_env = _mkfile("etc/rvdk/deeptune.env", "RVDK_TUNE=data\n")
+        dt_state = _mkfile("var/lib/rvdk/deeptune.conf", "TUNE=data\n")
+
+        # Hard safety boundary artifacts that MUST be preserved
+        kit_env = _mkfile("etc/rvdk/kit.env", "RVDK_BOARD=starfive/vf2\n")
+        config_env = _mkfile("etc/rvdk/config.env", "RVDK_ALLOW_CIDR=192.0.2.0/24\n")
+        backup_file = _mkfile("var/lib/rvdk/backups/apt/sources.list.orig", "deb ...\n")
+        ts_sysctl = _mkfile("etc/sysctl.d/90-rvdk-tailscale-forwarding.conf")
+        netguard_sysctl = _mkfile("etc/sysctl.d/99-rvdk-net-guard.conf")
+        bsp_protect = _mkfile("etc/apt/apt.conf.d/90-starfive-bsp-protect")
+        custom_apt = _mkfile("etc/apt/sources.list.d/debian-custom.list")
+        custom_apt_cache = _mkfile("var/lib/apt/lists/deb.debian.org_debian_InRelease")
+
+        _write_exe(
+            bin_dir / "dpkg-query",
+            f"""#!/usr/bin/env bash
+if [[ -f {shlex.quote(str(pg_purged_marker))} ]]; then
+    exit 0
+fi
+cat <<'EOF'
+install ok installed\tpostgresql-18
+install ok installed\tpostgresql-client-18
+deinstall ok config-files\tpostgresql-19
+install ok installed\tpostgresql-common
+unknown ok not-installed\tpostgresql-doc-19
+install ok installed\tlibpq5
+EOF
+""",
+        )
+        _write_exe(
+            bin_dir / "apt-get",
+            f"""#!/usr/bin/env bash
+printf 'apt-get %s\\n' "$*" >> {shlex.quote(str(call_log))}
+if [[ "$*" == *" purge "* ]]; then
+    touch {shlex.quote(str(pg_purged_marker))}
+fi
+exit 0
+""",
+        )
+        _write_exe(
+            bin_dir / "systemctl",
+            f"""#!/usr/bin/env bash
+printf 'systemctl %s\\n' "$*" >> {shlex.quote(str(call_log))}
+case "$1" in
+    is-active|is-enabled)
+        if [[ ! -f {shlex.quote(str(pg_purged_marker))} && ( "$3" == "postgresql.service" || "$3" == "mosquitto.service" ) ]]; then
+            exit 0
+        fi
+        exit 3
+        ;;
+    list-units)
+        if [[ ! -f {shlex.quote(str(pg_purged_marker))} ]]; then
+            printf 'postgresql@18-main.service loaded active running PostgreSQL Cluster 18-main\\n'
+        fi
+        exit 0
+        ;;
+esac
+exit 0
+""",
+        )
+        for tool in ("sysctl", "udevadm", "exportfs"):
+            _write_exe(
+                bin_dir / tool,
+                f'#!/usr/bin/env bash\nprintf \'{tool} %s\\n\' "$*" >> {shlex.quote(str(call_log))}\nexit 0\n',
+            )
+
+        run_script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/utils/reset.sh"
+rvdk_require_root() {{ :; }}
+export RVDK_RESET_OS="Linux"
+export RVDK_RESET_ROOT="{fake_root}"
+main
+"""
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        proc1 = _run_bash(run_script, env=env)
+        assert proc1.returncode == 0, proc1.stderr
+        assert "reset complete" in proc1.stdout
+
+        for removed in (
+            pg_etc,
+            pg_common,
+            pg_lib,
+            pg_log,
+            pg_cache,
+            pgdg_list,
+            local_pgdg_18,
+            local_pgdg_19,
+            pgdg_key,
+            apt_stale_cache,
+            needrestart,
+            mosq_conf,
+            exports_rvdk,
+            mosq_dropin,
+            pg_dropin,
+            ganesha_dropin,
+            nfs_dropin,
+            ntfy_dropin,
+            thp_unit,
+            sysctl_iouring,
+            sysctl_hp,
+            sysctl_dt,
+            udev_dt,
+            udev_titan,
+            dt_env,
+            dt_state,
+        ):
+            assert not removed.exists(), f"{removed} should have been removed"
+
+        assert ganesha_conf.read_text(encoding="utf-8").strip() == "# Reset by rvdk reset"
+
+        # Empty .service.d directories cleaned up
+        for drop_dir in (
+            mosq_dropin.parent,
+            pg_dropin.parent,
+            ganesha_dropin.parent,
+            nfs_dropin.parent,
+            ntfy_dropin.parent,
+        ):
+            assert not drop_dir.exists(), f"{drop_dir} should have been rmdir'd"
+
+        # Safety boundaries strictly preserved
+        for kept in (
+            kit_env,
+            config_env,
+            backup_file,
+            ts_sysctl,
+            netguard_sysctl,
+            bsp_protect,
+            custom_apt,
+            custom_apt_cache,
+        ):
+            assert kept.is_file(), f"{kept} must be preserved"
+
+        calls = call_log.read_text(encoding="utf-8")
+        assert "apt-get -o DPkg::Lock::Timeout=120 purge -y postgresql-18 postgresql-19 postgresql-client-18 postgresql-common" in calls
+        assert "libpq5" not in calls
+        assert "tailscaled" not in calls
+        assert "systemctl stop postgresql@18-main.service" in calls
+        assert "systemctl daemon-reload" in calls
+        assert "sysctl -w vm.nr_hugepages=0" in calls
+        assert "exportfs -ra" in calls
+        assert "udevadm control --reload-rules" in calls
+
+        # Second run MUST be idempotent ([SKIP], no apt-get/sysctl/daemon-reload)
+        call_log.write_text("", encoding="utf-8")
+        proc2 = _run_bash(run_script, env=env)
+        assert proc2.returncode == 0, proc2.stderr
+        assert "[SKIP]" in proc2.stdout
+        assert "already clean" in proc2.stdout
+        calls2 = call_log.read_text(encoding="utf-8")
+        assert "apt-get" not in calls2
+        assert "sysctl" not in calls2
+        assert "daemon-reload" not in calls2
+
+    def test_reset_keep_pg_cache_preserves_local_pgdg_directory(self, tmp_path: Path) -> None:
+        fake_root = tmp_path / "root"
+        pg_cache = fake_root / "var" / "lib" / "rvdk" / "pgdg-riscv64" / "debs" / "postgresql-18.deb"
+        pg_cache.parent.mkdir(parents=True)
+        pg_cache.write_text("deb\n", encoding="utf-8")
+        dt_env = fake_root / "etc" / "rvdk" / "deeptune.env"
+        dt_env.parent.mkdir(parents=True)
+        dt_env.write_text("RVDK_TUNE=data\n", encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        _write_exe(bin_dir / "dpkg-query", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(bin_dir / "systemctl", "#!/usr/bin/env bash\nexit 3\n")
+
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/utils/reset.sh"
+rvdk_require_root() {{ :; }}
+export RVDK_RESET_OS="Linux"
+export RVDK_RESET_ROOT="{fake_root}"
+main --keep-pg-cache
+"""
+        proc = _run_bash(script, env={"PATH": f"{bin_dir}:{os.environ['PATH']}"})
+        assert proc.returncode == 0, proc.stderr
+        assert pg_cache.is_file()
+        assert not dt_env.exists()
+        assert "Preserved local PostgreSQL cache" in proc.stdout

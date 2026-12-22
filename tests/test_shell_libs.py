@@ -2356,6 +2356,7 @@ rvdk_bsp_converge_mmc_root_labels
             ("os --stage-dir /tmp/stage", "true"),
             ("day0 --board p550 --stage-dir /tmp/stage", "true"),
             ("day0 --board p4 --stage-dir /tmp/stage", "false"),
+            ("reset --dry-run", "false"),
             ("uninstall --dry-run", "false"),
             ("storage status", "false"),
             ("kit --status", "false"),

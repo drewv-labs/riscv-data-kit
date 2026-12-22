@@ -7,13 +7,14 @@
 #   curl -fsSL https://rvdk.drewv-labs.dev/bootstrap.sh | sudo bash -s -- --user rvadmin --hostname rv-node --nopasswd [--deeptune] [--tune data|ai|iot] [--with-tailscale]
 #
 # Usage (Local CLI after install-cli.sh or bootstrap.sh):
-#   sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|uninstall] [--deeptune] [--tune data|ai|iot] [--stage-dir <dir>] [--no-apt-update] [--with-tailscale] [--noprogbar]
+#   sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|reset|uninstall] [--deeptune] [--tune data|ai|iot] [--stage-dir <dir>] [--no-apt-update] [--with-tailscale] [--noprogbar]
 #   rvdk branch
 #   rvdk kit [status|--refresh|--env]
 #   sudo rvdk cpugov [eco|perf|status] [--persist|--ephemeral]
 #   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
 #   sudo rvdk quirk <name|list> [off|on|toggle|status]
 #   rvdk flash <board> <medium> <disk_or_flags...>
+#   sudo rvdk reset [--keep-pg-cache] [--dry-run]
 #   sudo rvdk uninstall [--purge] [--dry-run] [-y]
 # ==============================================================================
 
@@ -101,6 +102,13 @@ if [[ $# -gt 0 ]]; then
                         status|--status|--stage-dir|--stage-dir=*|--stage-only|--dry-run)
                             NEED_ROOT="false"
                             ;;
+                    esac
+                done
+                ;;
+            reset|utils/reset|utils/reset.sh|util/reset|util/reset.sh)
+                for _arg in "$@"; do
+                    case "$_arg" in
+                        -n|--dry-run) NEED_ROOT="false" ;;
                     esac
                 done
                 ;;
@@ -344,7 +352,7 @@ print_branch_hash() {
 print_cli_help() {
     cat <<'EOF'
 Usage:
-  sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|uninstall] [flags]
+  sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|reset|uninstall] [flags]
   rvdk branch
   rvdk kit [status|--refresh|--env]
   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
@@ -353,6 +361,7 @@ Usage:
   rvdk flash <board> <medium> <disk_or_flags...>
   rvdk flash list
   rvdk flash purge-cached-images [<board> | --target <board>] [--dry-run]
+  sudo rvdk reset [--keep-pg-cache] [--dry-run]
   sudo rvdk uninstall [--purge] [--dry-run] [-y]
 
 Core Commands:
@@ -372,6 +381,7 @@ Core Commands:
   utils/purge-user.sh      Migrate state & purge factory default user account
   branch                   Print the short git commit hash of the active RVDK engine
   update                   Pull latest RVDK engine from GitHub
+  reset [--keep-pg-cache]  Tear down RVDK workload services, PG packages & DeepTune drop-ins (keeps RVDK CLI)
   uninstall [--purge]      Remove RVDK CLI, engine & caches (`--purge` wipes /etc/rvdk & tuning drop-ins)
 
 Day-0 / OS / BSP Stage Flags:
@@ -434,6 +444,19 @@ if [[ "${1:-}" == "update" || "${1:-}" == "self-update" ]]; then
 fi
 
 case "${1:-}" in
+    reset|utils/reset|utils/reset.sh|util/reset|util/reset.sh)
+        _escalate_root_if_needed
+        shift
+        if [[ -n "$CANDIDATE_ROOT" && -f "${CANDIDATE_ROOT}/src/utils/reset.sh" ]]; then
+            exec bash "${CANDIDATE_ROOT}/src/utils/reset.sh" "$@"
+        elif [[ -f "${ENGINE_DIR}/src/utils/reset.sh" ]]; then
+            exec bash "${ENGINE_DIR}/src/utils/reset.sh" "$@"
+        else
+            rvdk_sync_cold_clock
+            _rvdk_bootstrap_fetch_and_run "utils/reset.sh" "$@"
+            exit $?
+        fi
+        ;;
     uninstall|remove|purge|utils/uninstall|utils/uninstall.sh|util/uninstall|util/uninstall.sh)
         _escalate_root_if_needed
         _UNINSTALL_SUB="$1"
