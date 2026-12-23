@@ -247,12 +247,16 @@ def check_manifests(repo_root: Path) -> list[str]:
                         errors.append(
                             f"{rel}: media.{med_key}.{int_field}={int_val!r} must be a positive integer"
                         )
-                for bool_field in ("require_512b_sector", "gpt_fixup", "regenerate_root_uuid", "emmc_uboot_boot0"):
+                for bool_field in ("require_512b_sector", "require_4kn_sector", "gpt_fixup", "regenerate_root_uuid", "emmc_uboot_boot0"):
                     bool_val = spec.get(bool_field)
                     if bool_val is not None and not isinstance(bool_val, bool):
                         errors.append(
                             f"{rel}: media.{med_key}.{bool_field}={bool_val!r} must be a boolean"
                         )
+                if spec.get("require_512b_sector") is True and spec.get("require_4kn_sector") is True:
+                    errors.append(
+                        f"{rel}: media.{med_key} cannot set both require_512b_sector and require_4kn_sector"
+                    )
                 extracted_md5 = spec.get("extracted_md5")
                 if extracted_md5 is not None and (
                     not isinstance(extracted_md5, str) or not md5_re.match(extracted_md5)
@@ -264,10 +268,12 @@ def check_manifests(repo_root: Path) -> list[str]:
                 if script_rel and not (m_path.parent / script_rel).is_file():
                     errors.append(f"{rel}: media.{med_key}.script={script_rel!r} does not exist")
                 mode = spec.get("mode")
-                if mode is not None and mode not in ("raw", "uboot_ext4", "sd_bootstrap"):
-                    errors.append(f"{rel}: media.{med_key}.mode={mode!r} must be 'raw', 'uboot_ext4', or 'sd_bootstrap'")
-                if mode == "sd_bootstrap" and not script_rel:
-                    errors.append(f"{rel}: media.{med_key} with mode='sd_bootstrap' requires 'script'")
+                if mode is not None and mode not in ("raw", "uboot_ext4", "sd_bootstrap", "fastboot"):
+                    errors.append(
+                        f"{rel}: media.{med_key}.mode={mode!r} must be 'raw', 'uboot_ext4', 'sd_bootstrap', or 'fastboot'"
+                    )
+                if mode in ("sd_bootstrap", "fastboot") and not script_rel:
+                    errors.append(f"{rel}: media.{med_key} with mode={mode!r} requires 'script'")
                 eff_mode = mode or ("uboot_ext4" if spec.get("uboot_payload") else "raw")
                 for sha_field in ("sha256", "fallback_sha256"):
                     sha_val = spec.get(sha_field)
@@ -307,7 +313,7 @@ def check_manifests(repo_root: Path) -> list[str]:
                                     f"{p_pfx}.sha256 must be a 64-character lowercase hex SHA-256 digest"
                                 )
                         parts_valid = len(errors) == part_errs_before
-                if eff_mode in ("raw", "uboot_ext4"):
+                if eff_mode in ("raw", "uboot_ext4", "fastboot"):
                     if spec.get("fallback_url") and not spec.get("fallback_sha256"):
                         errors.append(f"{rel}: media.{med_key} defines 'fallback_url' without 'fallback_sha256'")
                     has_image = "image" in spec
@@ -322,7 +328,7 @@ def check_manifests(repo_root: Path) -> list[str]:
                         errors.append(
                             f"{rel}: media.{med_key} ({eff_mode}) declares 'parts' without target 'image' filename"
                         )
-                    if not has_image and not has_parts and not spec.get("sha256") and not spec.get("fallback_sha256"):
+                    if eff_mode in ("raw", "uboot_ext4") and not has_image and not has_parts and not spec.get("sha256") and not spec.get("fallback_sha256"):
                         errors.append(
                             f"{rel}: media.{med_key} ({eff_mode}) requires pinned 'sha256' (or 'fallback_sha256')"
                         )

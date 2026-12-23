@@ -759,6 +759,8 @@ main() {
                 eic7700x-thp-tune.service \
                 eic7700x-irq-affinity.service \
                 spacemit-k1-irq-affinity.service \
+                spacemit-k3-irq-affinity.service \
+                rvdk-jupiter2-net-tune.service \
                 rvdk-p550-hdmi-off.service \
                 rvdk-cpugov.service \
                 eic7700x-cpufreq-performance.service \
@@ -768,6 +770,7 @@ main() {
                 spacemit-k1-cpufreq-performance.service \
                 spacemit-k1-cpufreq-iot.service \
                 spacemit-k3-cpufreq-performance.service \
+                spacemit-k3-cpufreq-iot.service \
                 dp1000-cpufreq-performance.service \
                 atlantis-cpufreq-performance.service \
                 ultrarisc-dp1000-cpufreq-performance.service \
@@ -782,6 +785,8 @@ main() {
             for helper_sbin in \
                 /usr/local/sbin/rvdk-eic7700x-irq-tune \
                 /usr/local/sbin/rvdk-spacemit-k1-irq-tune \
+                /usr/local/sbin/rvdk-spacemit-k3-irq-tune \
+                /usr/local/sbin/rvdk-jupiter2-net-tune.sh \
                 /usr/local/sbin/rvdk-p550-hdmi-off; do
                 [[ -e "$helper_sbin" || -L "$helper_sbin" ]] && remove_path "$helper_sbin"
             done
@@ -927,6 +932,7 @@ main() {
             for mp_file in \
                 /etc/modprobe.d/85-rvdk-os-deeptune.conf \
                 /etc/modprobe.d/90-rvdk-*.conf \
+                /etc/udev/rules.d/60-rvdk-jupiter2-storage.rules \
                 /etc/apt/preferences.d/nosnap.pref \
                 /etc/apt/apt.conf.d/90-p550-bsp-protect \
                 /etc/apt/apt.conf.d/90-starfive-bsp-protect \

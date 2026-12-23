@@ -118,7 +118,7 @@ _rvdk_infer_from_dt_model() {
             echo "starfive/jh7110|starfive/vf2|vf2|user" ;;
         *"aibox-k3"*|*"firefly"*k3*)
             echo "spacemit/k3|firefly/aibox-k3|aiboxk3|" ;;
-        *"jupiter 2"*|*"spacemit k3"*|*"k3"*)
+        *"jupiter 2"*|*"jupiter2"*|*"jupiter-2"*|*"spacemit k3"*|*"spacemit-k3"*|*"k3-pico"*|*"k3 pico"*|*"k3"*)
             echo "spacemit/k3|milkv/jupiter2|jptr2|" ;;
         *"bpi-f3"*|*"banana pi f3"*)
             echo "spacemit/k1|bananapi/f3|bpif3|" ;;
@@ -168,7 +168,7 @@ rvdk_normalize_board_id() {
             echo "bananapi/f3" ;;
         cm6|bpicm6|bpi-cm6|bananapi-cm6|bananapi/cm6|bananapi/bpi-cm6|banana-pi/cm6)
             echo "bananapi/cm6" ;;
-        jupiter2|jptr2|milkv-jupiter2|milkv/jupiter2|milk-v/jupiter2)
+        jupiter2|jupiter-2|jptr2|milkv-jupiter2|milkv-jupiter-2|milkv/jupiter2|milk-v/jupiter2|milk-v/jupiter-2)
             echo "milkv/jupiter2" ;;
         jupiter|jptr1|jupiter1|milkv-jupiter|milkv/jupiter|milk-v/jupiter)
             echo "milkv/jupiter" ;;

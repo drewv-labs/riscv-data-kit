@@ -18,7 +18,7 @@ The `riscv-data-kit` (**RVDK**) transforms out-of-the-box `riscv64` single-board
 * Board-specific hardware `quirk` toggles (`hdmi`, `fusb`, `c6-sdio`)
 * Metadata-driven host recovery & SD provisioning media flashers (`SHA-256` verified)
 * Native `4Kn` NVMe + Elastic LVM + Btrfs RAID 10 storage modules (`riscv64` + MMU)
-* Precompiled [build catalog](https://github.com/drewv-labs/riscv-data-kit/releases) across **[SiFive](https://www.sifive.com/)**, **[Tenstorrent](https://tenstorrent.com/)**, **[StarFive](https://www.starfivetech.com/en/)**, **[Milk-V](https://milkv.io/)**, **[SpacemiT](https://www.spacemit.com/en/)**, **[UltraRISC](https://www.ultrarisc.com/)**, **[Banana Pi](https://www.banana-pi.org/)**, **[Firefly](https://www.t-firefly.com/pages/riscv)**, **[Orange Pi](https://www.orangepi.org/)**, and **[Waveshare](https://www.waveshare.com/)** / **[Espressif](https://www.espressif.com/)** platforms.
+* Precompiled [build catalog](https://github.com/drewv-labs/riscv-data-kit/releases) across **[SiFive](https://www.sifive.com/)**, **[Tenstorrent](https://tenstorrent.com/)**, **[StarFive](https://www.starfivetech.com/en/)**, **[Milk-V](https://milkv.io/)**, **[SpacemiT](https://www.spacemit.com/en/)**, **[UltraRISC](https://www.ultrarisc.com/)**, **[Banana Pi](https://www.banana-pi.org/)**, **[Firefly](https://www.t-firefly.com/pages/riscv)**, **[Orange Pi](http://www.orangepi.org/)**, and **[Waveshare](https://www.waveshare.com/)** / **[Espressif](https://www.espressif.com/)** platforms.
 
 ---
 
@@ -69,11 +69,11 @@ Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RA
 | SiFive | HiFive Premier P550 | miniDTX | sifive/p550 | eswin/eic7700x | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Production |
 | StarFive | VisionFive 2 | picoITX | starfive/vf2 | starfive/jh7110 | 4x SiFive U74 (2-Wide InO) | RVA20 + Zba/Zbb | Production |
 | Orange Pi | Orange Pi RV2 / R2S | SBC | orangepi/rv2, orangepi/r2s | spacemit/k1 | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | Production |
-| Milk-V | Titan | miniITX | milkv/titan | ultrarisc/dp1000 | 8x UltraRISC CP100 (4-Wide OoO) | RVA22 + H-Ext 1.0 | ActiveDev |
+| Milk-V | Titan | miniITX | milkv/titan | ultrarisc/dp1000 | 8x UltraRISC CP100 (4-Wide OoO) | RVA22 + H-Ext 1.0 | Production |
 | Tenstorrent | Blackhole p150a | ASIC AI PCIe Card | — | tenstorrent/blackhole | 120x Tensix (600x RV32) + 16x SiFive X280 | RV64GCV (RVV 1.0) + Tensix RV32 | ActiveDev |
 | Waveshare | ESP32-P4-WIFI6-DEV-KIT | MCU DevKit | waveshare/esp32-p4-wifi6 | espressif/esp32p4 | 2x HP + 1x LP RISC-V (riscv32, nommu) | RV32IMAFC + Zicsr/Zifencei | ActiveDev |
-| Milk-V | Jupiter 2 | picoITX+ | milkv/jupiter2 | spacemit/k3 | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute |
-| Firefly | AIBOX-K3 | Edge Mini PC | firefly/aibox-k3 | spacemit/k3 | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | EnRoute (Jupiter 2 proxy) |
+| Milk-V | Jupiter 2 | picoITX+ | milkv/jupiter2 | spacemit/k3 | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | ActiveDev |
+| Firefly | AIBOX-K3 | Edge Mini PC | firefly/aibox-k3 | spacemit/k3 | 8x SpacemiT X100 (4-Wide OoO) | RVA23 + RVV 1.0 | ActiveDev (Jupiter 2 proxy) |
 | SiFive | HiFive Unmatched Rev B | miniITX | sifive/unmatched | sifive/fu740 | 4x SiFive U74 (2-Wide InO) | RVA20 (RV64GC) | Planned / Supported (VF2 Proxy) |
 | Milk-V | Jupiter 1 | miniITX | milkv/jupiter | spacemit/k1 | 8x SpacemiT X60 (2-Wide InO) | RVA22 + RVV 1.0 | Planned / Supported (OPi RV2 Proxy) |
 | Milk-V | Megrez | miniITX | milkv/megrez | eswin/eic7700x | 4x SiFive P550 (3-Wide OoO) | RVA20 + Zba/Zbb | Supported (P550 Proxy) |

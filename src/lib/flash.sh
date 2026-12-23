@@ -508,10 +508,13 @@ aliases = {
     "bananapi/bpi-cm6": "bananapi/cm6",
     "banana-pi/cm6": "bananapi/cm6",
     "jupiter2": "milkv/jupiter2",
+    "jupiter-2": "milkv/jupiter2",
     "jptr2": "milkv/jupiter2",
     "milkv-jupiter2": "milkv/jupiter2",
+    "milkv-jupiter-2": "milkv/jupiter2",
     "milkv/jupiter2": "milkv/jupiter2",
     "milk-v/jupiter2": "milkv/jupiter2",
+    "milk-v/jupiter-2": "milkv/jupiter2",
     "jupiter": "milkv/jupiter",
     "jptr1": "milkv/jupiter",
     "jupiter1": "milkv/jupiter",
@@ -758,49 +761,71 @@ _rvdk_flash_extract_7z_to_stage() {
 
 _rvdk_flash_verify_gpt_image() {
     local img_file="$1"
+    local expected_sector="${2:-}"
     case "$img_file" in
         *.zst|*.xz|*.bz2|*.gz) return 0 ;;
     esac
-    if ! python3 - "$img_file" <<'PY'
+    local verified_sec=""
+    if ! verified_sec="$(python3 - "$img_file" "$expected_sector" <<'PY'
 import struct, sys, zlib
 
-with open(sys.argv[1], "rb") as fh:
-    fh.seek(512)
-    hdr = fh.read(512)
+img_path = sys.argv[1]
+exp_raw = sys.argv[2].strip() if len(sys.argv) > 2 else ""
+if exp_raw:
+    candidates = [int(exp_raw)]
+else:
+    candidates = [512, 4096]
 
-if len(hdr) < 92 or hdr[0:8] != b"EFI PART":
-    sys.stderr.write("Missing 'EFI PART' GPT signature at LBA 1 (byte offset 512).\n")
-    sys.exit(1)
+last_err = ""
+with open(img_path, "rb") as fh:
+    for sector in candidates:
+        fh.seek(sector)
+        hdr = fh.read(sector)
+        if len(hdr) < 92 or hdr[0:8] != b"EFI PART":
+            last_err = f"Missing 'EFI PART' GPT signature at LBA 1 (byte offset {sector})."
+            continue
+        header_size = struct.unpack_from("<I", hdr, 12)[0]
+        header_crc32 = struct.unpack_from("<I", hdr, 16)[0]
+        if header_size < 92 or header_size > sector:
+            last_err = f"Invalid GPT header_size={header_size} at offset {sector}."
+            continue
+        calc_crc = zlib.crc32(hdr[:16] + b"\x00\x00\x00\x00" + hdr[20:header_size]) & 0xFFFFFFFF
+        if calc_crc != header_crc32:
+            last_err = (
+                f"GPT primary header CRC32 mismatch at offset {sector} "
+                f"(expected {header_crc32:#010x}, got {calc_crc:#010x})."
+            )
+            continue
+        print(sector)
+        sys.exit(0)
 
-header_size = struct.unpack_from("<I", hdr, 12)[0]
-header_crc32 = struct.unpack_from("<I", hdr, 16)[0]
-if header_size < 92 or header_size > 512:
-    sys.stderr.write(f"Invalid GPT header_size={header_size}.\n")
-    sys.exit(1)
-
-calc_crc = zlib.crc32(hdr[:16] + b"\x00\x00\x00\x00" + hdr[20:header_size]) & 0xFFFFFFFF
-if calc_crc != header_crc32:
-    sys.stderr.write(f"GPT primary header CRC32 mismatch (expected {header_crc32:#010x}, got {calc_crc:#010x}).\n")
-    sys.exit(1)
+sys.stderr.write((last_err or "No valid UEFI/GPT header found.") + "\n")
+sys.exit(1)
 PY
-    then
-        log_fatal "Safety Interlock: ${img_file} does not contain a valid UEFI/GPT header at LBA 1. Refusing to erase target disk!"
+)"; then
+        log_fatal "Safety Interlock: ${img_file} does not contain a valid UEFI/GPT header at LBA 1${expected_sector:+ (${expected_sector}B LBA)}. Refusing to erase target disk!"
     fi
-    log_ok "Verified GPT image : valid 'EFI PART' header & CRC32 at LBA 1"
+    log_ok "Verified GPT image : valid 'EFI PART' header & CRC32 at LBA 1 (${verified_sec}B LBA)"
 }
 
 # Relocate Secondary (Backup) GPT Header + Partition Entry Array to the true tail
 # of a larger NVMe/block device after raw-streaming a smaller GPT image.
-# Uses sgdisk -e on Linux when installed, or a zero-dependency 512B-aligned
+# Uses sgdisk -e on Linux when installed, or a zero-dependency 512B/4096B-aligned
 # Python 3 CRC32-verified relocator on macOS (/dev/rdiskX) and minimal Linux hosts.
 _rvdk_flash_fixup_gpt_backup() {
     local os_type="$1"
     local block_dev="$2"
     local raw_dev="$3"
     local disk_bytes="$4"
+    local sector_bytes="${5:-512}"
 
-    if (( disk_bytes < 1048576 || disk_bytes % 512 != 0 )); then
-        log_warn "Skipping GPT backup relocation: unexpected target size (${disk_bytes} bytes)."
+    case "$sector_bytes" in
+        512|4096) ;;
+        *) sector_bytes=512 ;;
+    esac
+
+    if (( disk_bytes < 1048576 || disk_bytes % sector_bytes != 0 )); then
+        log_warn "Skipping GPT backup relocation: unexpected target size (${disk_bytes} bytes, LBA=${sector_bytes}B)."
         return 0
     fi
 
@@ -823,12 +848,12 @@ _rvdk_flash_fixup_gpt_backup() {
     while (( fix_attempt <= fix_max_attempts )); do
         fix_out=""
         fix_rc=0
-        fix_out="$(_rvdk_dev_priv "$raw_dev" python3 - "$raw_dev" "$disk_bytes" <<'PY'
+        fix_out="$(_rvdk_dev_priv "$raw_dev" python3 - "$raw_dev" "$disk_bytes" "$sector_bytes" <<'PY'
 import errno, os, struct, sys, zlib
 
 dev_path = sys.argv[1]
 disk_bytes = int(sys.argv[2])
-SECTOR = 512
+SECTOR = int(sys.argv[3]) if len(sys.argv) > 3 else 512
 
 def read_at(fd: int, offset: int, size: int) -> bytes:
     os.lseek(fd, offset, os.SEEK_SET)
@@ -1058,7 +1083,7 @@ _rvdk_select_ext4_root_slice() {
             boot|bootfs|opi_boot|armbi_boot|efi)
                 continue
                 ;;
-            opi_root|armbi_root|rootfs|cloudimg-rootfs|rvdk_*_root)
+            opi_root|armbi_root|rootfs|cloudimg-rootfs|writable|rvdk_*_root)
                 if (( fs_bytes >= min_root_bytes )); then
                     best_pref_dev="$cand"
                 fi
@@ -3047,6 +3072,9 @@ Options:
       --hostname <name>        Optional target hostname override (sd_bootstrap media)
       --stage-dir <dir>        Stage config/artifacts directory (sd_bootstrap media)
       --stage-only [<dir>]     Stage artifacts without touching block devices (sd_bootstrap media)
+      --nor-only               Flash SPI NOR firmware partitions only (fastboot media)
+      --blk-only               Flash UFS/block GPT & rootfs partitions only (fastboot media)
+      --skip-ec                Skip optional Embedded Controller firmware update (fastboot media)
   -n, --dry-run                Run safety interlocks & print flash plan without downloading or modifying disks
       --force                  Override the large-drive safety ceiling (256 GiB default; 2048 GiB for NVMe)
   -y, --yes                    Skip interactive confirmation prompt
@@ -3077,6 +3105,9 @@ rvdk_flash_main() {
     local bootstrap_tune=""
     local bootstrap_stage_dir=""
     local bootstrap_stage_only="false"
+    local fastboot_nor_only="false"
+    local fastboot_blk_only="false"
+    local fastboot_skip_ec="false"
     local dry_run="false"
     local want_help="false"
     local skip_root_label="false"
@@ -3116,6 +3147,9 @@ rvdk_flash_main() {
                     shift
                 fi
                 ;;
+            --nor-only)              fastboot_nor_only="true"; shift ;;
+            --blk-only)              fastboot_blk_only="true"; shift ;;
+            --skip-ec)               fastboot_skip_ec="true"; shift ;;
             -n|--dry-run)            dry_run="true"; shift ;;
             --insecure-skip-sha256)  skip_sha256="true"; shift ;;
             --allow-non-removable)   allow_non_removable="true"; shift ;;
@@ -3206,6 +3240,7 @@ fields = [
     str(max_safe_val),
     m.get("extracted_md5", ""),
     "true" if m.get("require_512b_sector") else "false",
+    "true" if m.get("require_4kn_sector") else "false",
     "true" if m.get("gpt_fixup") else "false",
     "\n".join(parts_lines),
     "\n".join(m.get("post_flash_notes") or []),
@@ -3223,7 +3258,7 @@ PY
         log_fatal "Failed to resolve medium '${medium}' in ${manifest_path}."
     fi
 
-    local board_id board_tag board_name board_arch flash_mode script_rel default_img manifest_sha custom_url fallback_url fallback_sha uboot_payload fs_label root_part manifest_root_label regen_root_uuid emmc_uboot_boot0 min_size_gib min_image_mib max_safe_gib extracted_md5 require_512b_sector gpt_fixup
+    local board_id board_tag board_name board_arch flash_mode script_rel default_img manifest_sha custom_url fallback_url fallback_sha uboot_payload fs_label root_part manifest_root_label regen_root_uuid emmc_uboot_boot0 min_size_gib min_image_mib max_safe_gib extracted_md5 require_512b_sector require_4kn_sector gpt_fixup
     {
         IFS= read -r board_id
         IFS= read -r board_tag
@@ -3247,6 +3282,7 @@ PY
         IFS= read -r max_safe_gib
         IFS= read -r extracted_md5
         IFS= read -r require_512b_sector
+        IFS= read -r require_4kn_sector
         IFS= read -r gpt_fixup
     } <<< "$parsed_spec"
     local _after_parts="${parsed_spec#*---PARTS---}"
@@ -3287,6 +3323,28 @@ PY
         exec bash "$bootstrap_script" ${fwd_args[@]+"${fwd_args[@]}"}
     fi
 
+    if [[ "$flash_mode" == "fastboot" ]]; then
+        local fb_manifest_dir fb_script
+        fb_manifest_dir="$(cd "$(dirname "$manifest_path")" && pwd)"
+        fb_script="${fb_manifest_dir}/${script_rel}"
+        [[ -z "$script_rel" || ! -f "$fb_script" ]] && log_fatal "fastboot mode requires an existing 'script' in ${manifest_path}."
+        local fb_args=()
+        [[ "$want_help" == "true" ]] && fb_args+=("--help")
+        [[ -n "$image_path" ]] && fb_args+=("--image" "$image_path")
+        [[ -n "$cli_sha256" ]] && fb_args+=("--sha256" "$cli_sha256")
+        [[ "$allow_remote_sha256" == "true" ]] && fb_args+=("--allow-remote-sha256")
+        [[ "$skip_sha256" == "true" ]] && fb_args+=("--insecure-skip-sha256")
+        [[ -n "$cli_ssh_key" ]] && fb_args+=("--ssh-key" "$cli_ssh_key")
+        [[ -n "$cli_ssh_user" ]] && fb_args+=("--ssh-user" "$cli_ssh_user")
+        [[ "$fastboot_nor_only" == "true" ]] && fb_args+=("--nor-only")
+        [[ "$fastboot_blk_only" == "true" ]] && fb_args+=("--blk-only")
+        [[ "$fastboot_skip_ec" == "true" ]] && fb_args+=("--skip-ec")
+        [[ "$dry_run" == "true" ]] && fb_args+=("--dry-run")
+        [[ "$force_large_disk" == "true" ]] && fb_args+=("--force")
+        [[ "$skip_confirm" == "true" ]] && fb_args+=("--yes")
+        exec bash "$fb_script" ${fb_args[@]+"${fb_args[@]}"}
+    fi
+
     if [[ "$want_help" == "true" ]]; then
         rvdk_flash_usage
         return 0
@@ -3294,6 +3352,9 @@ PY
 
     if [[ "${RVDK_FLASH_FORCE_RAW:-0}" != "1" ]] && [[ -n "$bootstrap_hostname" || -n "$bootstrap_tune" || -n "$bootstrap_stage_dir" || "$bootstrap_stage_only" == "true" ]]; then
         log_fatal "--hostname, --tune, --stage-dir, and --stage-only are only supported for 'sd_bootstrap' media manifests."
+    fi
+    if [[ "$fastboot_nor_only" == "true" || "$fastboot_blk_only" == "true" || "$fastboot_skip_ec" == "true" ]]; then
+        log_fatal "--nor-only, --blk-only, and --skip-ec are only supported for 'fastboot' media manifests."
     fi
 
     if [[ -z "$target_arg" ]]; then
@@ -3483,8 +3544,14 @@ PY
         log_info "SSH Key Pre-Seed   : ${resolved_ssh_key}${cli_ssh_user:+ (user=${cli_ssh_user})}"
     fi
 
+    if [[ "$require_512b_sector" == "true" && "$require_4kn_sector" == "true" ]]; then
+        log_fatal "Manifest error in ${manifest_path}: require_512b_sector and require_4kn_sector are mutually exclusive."
+    fi
     if [[ "$require_512b_sector" == "true" ]] && (( logical_sector_bytes > 0 && logical_sector_bytes != 512 )); then
         log_fatal "Safety Interlock: ${block_dev} (${media_name}) uses ${logical_sector_bytes}-byte logical sectors (4Kn), but ${board_name} (${medium}) GPT image requires 512-byte logical sectors (512e). Reformat the NVMe namespace to 512B LBA first on Linux (inspect with 'sudo nvme id-ns -H ${block_dev}', then 'sudo nvme format ${block_dev} --lbaf=0')."
+    fi
+    if [[ "$require_4kn_sector" == "true" ]] && (( logical_sector_bytes > 0 && logical_sector_bytes != 4096 )); then
+        log_fatal "Safety Interlock: ${block_dev} (${media_name}) uses ${logical_sector_bytes}-byte logical sectors (512e), but ${board_name} (${medium}) GPT image requires 4096-byte logical sectors (4Kn). Reformat the NVMe namespace to 4096B LBA first on Linux (inspect with 'sudo nvme id-ns -H ${block_dev}', then 'sudo nvme format ${block_dev} --lbaf=<4kn_idx>'), or use USB-C fastboot ('rvdk flash ${board_tag} ufs') to flash onboard SPI NOR + UFS/NVMe directly."
     fi
 
     if (( disk_bytes > 0 && disk_bytes < min_bytes )); then
@@ -3676,8 +3743,17 @@ PY
             ;;
     esac
 
+    local expected_gpt_sector=""
+    if [[ "$require_4kn_sector" == "true" ]]; then
+        expected_gpt_sector="4096"
+    elif [[ "$require_512b_sector" == "true" ]]; then
+        expected_gpt_sector="512"
+    elif (( logical_sector_bytes == 4096 || logical_sector_bytes == 512 )); then
+        expected_gpt_sector="$logical_sector_bytes"
+    fi
+
     if [[ "$gpt_fixup" == "true" ]]; then
-        _rvdk_flash_verify_gpt_image "$image_path"
+        _rvdk_flash_verify_gpt_image "$image_path" "$expected_gpt_sector"
     fi
 
     if [[ "$skip_confirm" != "true" ]]; then
@@ -3910,7 +3986,11 @@ PY
         sync
 
         if [[ "$gpt_fixup" == "true" ]]; then
-            _rvdk_flash_fixup_gpt_backup "$os_type" "$block_dev" "$raw_dev" "$disk_bytes"
+            local fixup_sector="${expected_gpt_sector:-512}"
+            if (( logical_sector_bytes == 4096 || logical_sector_bytes == 512 )); then
+                fixup_sector="$logical_sector_bytes"
+            fi
+            _rvdk_flash_fixup_gpt_backup "$os_type" "$block_dev" "$raw_dev" "$disk_bytes" "$fixup_sector"
             sync
         fi
 

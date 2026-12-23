@@ -80,12 +80,19 @@ rvdk_sanitize_locale
 rvdk_prog_init "SpacemiT K3 BSP: inspecting device tree..."
 log_info "Detected Device-Tree Model: $(rvdk_bsp_read_dt_model)"
 
-rvdk_prog 25 "SpacemiT K3 BSP: protecting U-Boot & DTB hooks..."
-rvdk_bsp_protect_dpkg "/etc/apt/apt.conf.d/90-spacemit-bsp-protect" "SpacemiT K3 U-Boot/DTB"
-rvdk_bsp_backup_boot_configs /boot/extlinux/extlinux.conf /boot/efi/extlinux.conf /etc/default/u-boot
+rvdk_prog 25 "SpacemiT K3 BSP: protecting U-Boot, EDK2/GRUB & DTB hooks..."
+rvdk_bsp_protect_dpkg "/etc/apt/apt.conf.d/90-spacemit-bsp-protect" "SpacemiT K3 U-Boot/EDK2/DTB"
+rvdk_bsp_backup_boot_configs \
+    /boot/extlinux/extlinux.conf \
+    /boot/efi/extlinux.conf \
+    /etc/default/u-boot \
+    /etc/default/grub \
+    /boot/grub/grub.cfg \
+    /boot/efi/EFI/ubuntu/grub.cfg \
+    /etc/apt/preferences.d/spacemit
 
 rvdk_prog 45 "SpacemiT K3 BSP: checking primary wired NIC..."
-rvdk_bsp_persist_wired_nic "spacemit-k3" end0 eth0
+rvdk_bsp_persist_wired_nic "spacemit-k3" end0 eth0 eth1 end1 enp1s0
 
 rvdk_prog 65 "SpacemiT K3 BSP: masking sleep/suspend targets..."
 rvdk_bsp_mask_sleep_targets

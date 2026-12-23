@@ -290,7 +290,7 @@ _rvdk_bsp_select_root_part() {
         p_lbl_lc="$(tr '[:upper:]' '[:lower:]' <<< "${_RVDK_LSBLK_LABEL:-}")"
         case "$p_lbl_lc" in
             boot|bootfs|opi_boot|armbi_boot|efi) continue ;;
-            opi_root|armbi_root|rootfs|cloudimg-rootfs|rvdk_*_root) best_pref="$_RVDK_LSBLK_PATH" ;;
+            opi_root|armbi_root|rootfs|cloudimg-rootfs|writable|rvdk_*_root) best_pref="$_RVDK_LSBLK_PATH" ;;
         esac
         if (( _RVDK_LSBLK_SIZE > best_size )); then
             best_size="$_RVDK_LSBLK_SIZE"

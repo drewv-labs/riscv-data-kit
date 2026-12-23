@@ -375,7 +375,7 @@ _cpugov_persist_boot() {
         local want_unit
         want_unit="[Unit]
 Description=RVDK CPU Frequency Governor Override (${target_gov})
-After=multi-user.target power-profiles-daemon.service ondemand.service cpufrequtils.service orangepi-hardware-optimize.service armbian-hardware-optimize.service eic7700x-cpufreq-performance.service eic7700x-cpufreq-iot.service jh7110-cpufreq-performance.service fu740-cpufreq-performance.service spacemit-k1-cpufreq-performance.service spacemit-k1-cpufreq-iot.service spacemit-k3-cpufreq-performance.service dp1000-cpufreq-performance.service atlantis-cpufreq-performance.service ultrarisc-dp1000-cpufreq-performance.service tenstorrent-atlantis-cpufreq-performance.service
+After=multi-user.target power-profiles-daemon.service ondemand.service cpufrequtils.service orangepi-hardware-optimize.service armbian-hardware-optimize.service eic7700x-cpufreq-performance.service eic7700x-cpufreq-iot.service jh7110-cpufreq-performance.service fu740-cpufreq-performance.service spacemit-k1-cpufreq-performance.service spacemit-k1-cpufreq-iot.service spacemit-k3-cpufreq-performance.service spacemit-k3-cpufreq-iot.service dp1000-cpufreq-performance.service atlantis-cpufreq-performance.service ultrarisc-dp1000-cpufreq-performance.service tenstorrent-atlantis-cpufreq-performance.service
 
 [Service]
 Type=oneshot

@@ -4,7 +4,60 @@
   "tag": "jptr2",
   "name": "Milk-V Jupiter 2 (K3)",
   "soc": "spacemit/k3",
-  "default_os": "ubuntu-24.04",
-  "media": {},
+  "default_os": "ubuntu-26.04",
+  "media": {
+    "ufs": {
+      "mode": "fastboot",
+      "script": "flash-ufs.sh",
+      "description": "USB-C FDL/fastboot Ubuntu 26.04 UEFI bundle for Milk-V Jupiter 2 (SPI NOR + onboard UFS/NVMe)",
+      "image": "spacemit-k3-ubuntu-26.04-20260920-desktop-riscv64.tar.gz",
+      "url": "https://archive.spacemit.com/image/k3/version/ubuntu/26.04/20260920/ubuntu-26.04-preinstalled-desktop-riscv64.tar.gz",
+      "sha256": "2de58bf1e203dc40a9c6342cd8d6243107a1a65b1e72a48c61a5af74c75af447",
+      "post_flash_notes": [
+        "======================================================================",
+        " Milk-V Jupiter 2 (SpacemiT K3) USB-C Fastboot Bring-Up & Day-0 Bootstrap:",
+        "   1. Disconnect the USB-C fastboot cable, attach Ethernet (1GbE RJ45 or",
+        "      10GbE SFP+) + 65W USB-PD / 12V power, and boot Ubuntu 26.04 (EDK2 UEFI).",
+        "   2. First SSH login:",
+        "      - If flashed with '--ssh-key auto': ssh ubuntu@<jupiter2-ip> (key-only).",
+        "      - Factory password (ubuntu / ubuntu): use 'ssh -o ControlMaster=no ubuntu@<jupiter2-ip>'",
+        "        to avoid OpenSSH ControlPersist latching force_pwchange after password update.",
+        "   3. Run RVDK Day-0 headless bootstrap (replaces USTC mirror with US-first",
+        "      HTTPS ports.ubuntu.com while preserving SpacemiT K3 PPA, strips desktop/snap",
+        "      bloat, locks 8x X100 performance governor & unlocks X100 PMU counters):",
+        "      curl -fsSL https://rvdk.drewv-labs.dev/bootstrap.sh | sudo bash -s -- --user rvadmin --hostname rv-jupiter2 --nopasswd",
+        "======================================================================"
+      ]
+    },
+    "nvme": {
+      "mode": "raw",
+      "script": "flash-nvme.sh",
+      "description": "Raw 4Kn NVMe Ubuntu 26.04 UEFI image flasher for Milk-V Jupiter 2 (4096B LBA guard + 4Kn GPT fixup)",
+      "image": "spacemit-k3-ubuntu-26.04-20260920-desktop-riscv64.img.zst",
+      "url": "https://archive.spacemit.com/image/k3/version/ubuntu/26.04/20260920/ubuntu-26.04-preinstalled-desktop-riscv64.img.zst",
+      "sha256": "246ffb32a087ea43eab1b8b674cb21200055a47163bd21d610b0041b26c72d97",
+      "root_part": "auto",
+      "require_4kn_sector": true,
+      "gpt_fixup": true,
+      "min_size_gib": 16,
+      "max_safe_gib": 2048,
+      "min_image_mib": 100,
+      "post_flash_notes": [
+        "======================================================================",
+        " Milk-V Jupiter 2 (SpacemiT K3) 4Kn NVMe Bring-Up & Day-0 Bootstrap:",
+        "   1. Install the flashed 4Kn M.2 2280 NVMe SSD into the Jupiter 2 M.2 M-Key",
+        "      slot (PCIe Gen3 x4). Ensure onboard SPI NOR has current K3 EDK2 UEFI",
+        "      (run 'rvdk flash jupiter2 ufs --nor-only' if SPI NOR needs updating).",
+        "   2. Select the NVMe drive in EDK2 UEFI Boot Manager if onboard UFS also",
+        "      contains an OS ESP.",
+        "   3. First SSH login:",
+        "      - If flashed with '--ssh-key auto': ssh ubuntu@<jupiter2-ip> (key-only, CIDATA expiry cleared).",
+        "      - Factory password (ubuntu / ubuntu): use 'ssh -o ControlMaster=no ubuntu@<jupiter2-ip>'.",
+        "   4. Run RVDK Day-0 headless bootstrap:",
+        "      curl -fsSL https://rvdk.drewv-labs.dev/bootstrap.sh | sudo bash -s -- --user rvadmin --hostname rv-jupiter2 --nopasswd",
+        "======================================================================"
+      ]
+    }
+  },
   "quirks": []
 }
