@@ -377,7 +377,7 @@ Core Commands:
   flash <board> <medium>   Flash removable media on macOS/Linux (e.g. `rvdk flash p550 usb 4`, `rvdk flash p4 sd 4`)
   ssh-install [dir] <dst>  Push local RVDK checkout/engine over SSH & install CLI on target node
   postgresql               Install or build PostgreSQL 18.7 io_uring (`postgresql/19-0-base` for PG 19 defaults)
-  mods/<mod>               Converge storage/network/NPU mod (`nvme-4kn`, `btrfs-raid`, `mosquitto`, `ntfy`, `nfs-vault`, `tailscale`, `hailo`)
+  mods/<mod>               Converge storage/network/NPU mod (`nvme-4kn`, `btrfs-raid`, `mosquitto`, `ntfy`, `nfs-vault`, `tailscale`, `hailo`, `blackhole`)
   utils/purge-user.sh      Migrate state & purge factory default user account
   branch                   Print the short git commit hash of the active RVDK engine
   update                   Pull latest RVDK engine from GitHub
@@ -767,6 +767,10 @@ if [[ $# -gt 0 ]]; then
             MODULE="mods/hailo"
             shift
             ;;
+        blackhole|tenstorrent)
+            MODULE="mods/blackhole"
+            shift
+            ;;
         tailscale)
             MODULE="mods/tailscale"
             shift
@@ -785,6 +789,7 @@ if [[ $# -gt 0 ]]; then
                 deeptune|deep-tune|bsp/deeptune|bsp/deep-tune) MODULE="deeptune" ;;
                 ntfy)                                          MODULE="mods/ntfy" ;;
                 hailo)                                         MODULE="mods/hailo" ;;
+                blackhole|tenstorrent)                         MODULE="mods/blackhole" ;;
                 tailscale)                                     MODULE="mods/tailscale" ;;
                 util/*)                                        MODULE="utils/${MODULE#util/}" ;;
             esac
@@ -1114,6 +1119,9 @@ _rvdk_guard_nommu_modules() {
                 ;;
             mods/hailo|mods/hailo/*)
                 log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): Hailo NPU runtime requires a linux/riscv64 kernel with hardware MMU and PCIe bus support."
+                ;;
+            mods/blackhole|mods/blackhole/*)
+                log_fatal "Module '${MODULE}' is unsupported on riscv32 / nommu (${soc_label}; arch=${arch:-unknown}, mmu=${mmu:-unknown}): Tenstorrent Blackhole runtime requires a linux/riscv64 kernel with hardware MMU and PCIe Gen4 bus support."
                 ;;
         esac
     fi
