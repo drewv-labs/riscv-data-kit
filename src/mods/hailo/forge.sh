@@ -587,6 +587,10 @@ fi
 
 ARTIFACTS_CHANGED="false"
 if [[ "$NEED_INSTALL" == "false" ]]; then
+    if [[ -d /usr/bin && -x /usr/local/bin/hailortcli ]] \
+        && [[ "$(readlink -f /usr/bin/hailortcli 2>/dev/null || true)" != "/usr/local/bin/hailortcli" ]]; then
+        ln -sf /usr/local/bin/hailortcli /usr/bin/hailortcli 2>/dev/null || true
+    fi
     log_skip "Hailo ${HAILO_VERSION} (${HAILO_FAMILY}, ${CATALOG_SLUG}) is already installed (pass --force-build to recompile)"
 else
     mkdir -p /var/lib/rvdk "$HAILO_LIB_ROOT" "$BUNDLE_DIR"
@@ -892,6 +896,9 @@ EOF
     fi
 
     install -m 0755 -o root -g root "$EXTRACT_CLI" /usr/local/bin/hailortcli
+    if [[ -d /usr/bin ]]; then
+        ln -sf /usr/local/bin/hailortcli /usr/bin/hailortcli 2>/dev/null || true
+    fi
 
     if [[ -d "${_HAILO_TMP_EXTRACT}/usr/local/lib" ]]; then
         cp -a "${_HAILO_TMP_EXTRACT}/usr/local/lib/." /usr/local/lib/

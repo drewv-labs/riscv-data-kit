@@ -178,3 +178,15 @@ def test_hailo_catalog_json_contains_hailo_section() -> None:
     assert data["schema_version"] == 1
     assert "hailo" in data["bundles"]
     assert "4.24.0" in data["bundles"]["hailo"]
+
+
+def test_hailo_and_blackhole_modules_link_usr_bin_for_sudo_secure_path() -> None:
+    """Ensure Hailo & Blackhole CLIs also expose /usr/bin symlinks for stripped sudo secure_path."""
+    hailo_src = HAILO_FORGE.read_text(encoding="utf-8")
+    assert "/usr/bin/hailortcli" in hailo_src
+    assert "ln -sf /usr/local/bin/hailortcli /usr/bin/hailortcli" in hailo_src
+
+    blackhole_forge = REPO_ROOT / "src" / "mods" / "blackhole" / "forge.sh"
+    bh_src = blackhole_forge.read_text(encoding="utf-8")
+    assert "/usr/bin/tt-smi" in bh_src
+    assert "ln -sf /usr/local/bin/tt-smi /usr/bin/tt-smi" in bh_src

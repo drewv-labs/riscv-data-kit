@@ -523,6 +523,10 @@ fi
 
 ARTIFACTS_CHANGED="false"
 if [[ "$NEED_INSTALL" == "false" ]]; then
+    if [[ -d /usr/bin && -x /usr/local/bin/tt-smi ]] \
+        && [[ "$(readlink -f /usr/bin/tt-smi 2>/dev/null || true)" != "$(readlink -f /usr/local/bin/tt-smi 2>/dev/null || true)" ]]; then
+        ln -sf /usr/local/bin/tt-smi /usr/bin/tt-smi 2>/dev/null || true
+    fi
     log_skip "Tenstorrent Blackhole tt-kmd ${BLACKHOLE_VERSION} + tt-smi ${TT_SMI_VERSION} (${CATALOG_SLUG}) is already installed (pass --force-build to recompile)"
 else
     mkdir -p /var/lib/rvdk "$BH_LIB_ROOT" "$BUNDLE_DIR"
@@ -817,6 +821,9 @@ EOF
     chown -R root:root "$TT_VENV_DIR"
     chmod -R a+rX "$TT_VENV_DIR"
     ln -sf "${TT_VENV_DIR}/bin/tt-smi" /usr/local/bin/tt-smi
+    if [[ -d /usr/bin ]]; then
+        ln -sf /usr/local/bin/tt-smi /usr/bin/tt-smi 2>/dev/null || true
+    fi
 
     depmod -a "$KERNEL_RELEASE"
     if command -v udevadm >/dev/null 2>&1; then
