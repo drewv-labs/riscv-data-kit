@@ -55,6 +55,15 @@
           "release_tag": "rvdk-v2"
         }
       }
+    },
+    "blackhole": {
+      "2.13.0": {
+        "ultrarisc-dp1000-6.6.141-ur-dp1000-rvck": {
+          "bundle": "blackhole-2.13.0-ultrarisc-dp1000-6.6.141-ur-dp1000-rvck.tar.zst",
+          "sha256": "870f39b52fb9f6726106e107fbd49c50f815cd0902a5bba0dd1dfd09f53798f8",
+          "release_tag": "rvdk-v2"
+        }
+      }
     }
   }
 }

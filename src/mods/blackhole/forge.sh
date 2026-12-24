@@ -106,6 +106,7 @@ Usage: sudo rvdk mods/blackhole [options]
 Options:
   --version <X.Y.Z>           Tenstorrent tt-kmd release version (default: 2.13.0)
   --tt-smi-version <X.Y.Z>    tt-smi userspace CLI release version (default: 6.8.2)
+  --tt-umd-version <X.Y.Z>    tt-umd library release tag to compile (default: 0.9.17)
   --if-present                Exit 0 with [SKIP] if no Tenstorrent PCIe device (vendor 0x1e52) is seated
   --force-build               Cold-compile tenstorrent.ko + native riscv64 pyluwen/tt-umd/tt-smi wheels & emit RVDK catalog .tar.zst bundle
   --prebuilt-only             Require verified prebuilt bundle (never fall back to source compilation)
@@ -133,10 +134,11 @@ rvdk_sanitize_locale
 rvdk_resolve_caller
 
 rvdk_load_config_env \
-    BLACKHOLE_VERSION TT_SMI_VERSION BLACKHOLE_PREBUILT_URL BLACKHOLE_PREBUILT_SHA256 RVDK_RELEASE_BASE
+    BLACKHOLE_VERSION TT_SMI_VERSION TT_UMD_VERSION BLACKHOLE_PREBUILT_URL BLACKHOLE_PREBUILT_SHA256 RVDK_RELEASE_BASE
 
 BLACKHOLE_VERSION="${BLACKHOLE_VERSION:-2.13.0}"
 TT_SMI_VERSION="${TT_SMI_VERSION:-6.8.2}"
+TT_UMD_VERSION="${TT_UMD_VERSION:-0.9.17}"
 IF_PRESENT="false"
 FORCE_BUILD="false"
 PREBUILT_ONLY="false"
@@ -176,6 +178,15 @@ while [[ $# -gt 0 ]]; do
             _sval="${1#*=}"
             _require_arg "--tt-smi-version" "$_sval"
             TT_SMI_VERSION="${_sval#v}"
+            shift ;;
+        --tt-umd-version)
+            _require_arg "$1" "${2:-}"
+            TT_UMD_VERSION="${2#v}"
+            shift 2 ;;
+        --tt-umd-version=*)
+            _uval="${1#*=}"
+            _require_arg "--tt-umd-version" "$_uval"
+            TT_UMD_VERSION="${_uval#v}"
             shift ;;
         --if-present)
             IF_PRESENT="true"; shift ;;
@@ -228,6 +239,7 @@ fi
 
 [[ "$BLACKHOLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] || log_fatal "Invalid --version '${BLACKHOLE_VERSION}'."
 [[ "$TT_SMI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] || log_fatal "Invalid --tt-smi-version '${TT_SMI_VERSION}'."
+[[ "$TT_UMD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]] || log_fatal "Invalid --tt-umd-version '${TT_UMD_VERSION}'."
 
 _blackhole_detect_pci_devices() {
     local dev vendor devid
@@ -381,6 +393,9 @@ PY
 
     case "${catalog_slug}:${bundle_name}" in
         # Standalone embedded fallback for verified rvdk-v2 release digests:
+        ultrarisc-dp1000-6.6.141-ur-dp1000-rvck:blackhole-2.13.0-ultrarisc-dp1000-6.6.141-ur-dp1000-rvck.tar.zst)
+            printf '870f39b52fb9f6726106e107fbd49c50f815cd0902a5bba0dd1dfd09f53798f8\n'
+            ;;
         *)
             printf ''
             ;;
@@ -664,16 +679,17 @@ else
             -w "${BUILD_DIR}/wheels-built" \
             "$PYLUWEN_SRC"
 
-        # 2d. Build native riscv64 tt-umd wheel from tenstorrent/tt-umd
-        rvdk_prog 72 "Blackhole ${BLACKHOLE_VERSION}: compiling native riscv64 tt-umd wheel (CMake + Ninja)..."
-        git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/tenstorrent/tt-umd.git "${BUILD_DIR}/tt-umd" -q
+        # 2d. Build native riscv64 tt-umd wheel from tenstorrent/tt-umd tag v${TT_UMD_VERSION}
+        rvdk_prog 72 "Blackhole ${BLACKHOLE_VERSION}: compiling native riscv64 tt-umd v${TT_UMD_VERSION} wheel (CMake + Ninja)..."
+        git clone --depth 1 --branch "v${TT_UMD_VERSION}" --recurse-submodules --shallow-submodules https://github.com/tenstorrent/tt-umd.git "${BUILD_DIR}/tt-umd" -q
         env -u TARGET_ARCH -u TARGET_MACH \
             CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" \
             "$BPIP" wheel --no-deps --no-build-isolation \
             -w "${BUILD_DIR}/wheels-built" \
             "${BUILD_DIR}/tt-umd"
 
-        # 2e. Collect tt-smi and its complete offline dependency wheelhouse (preferring RISE riscv64 wheels)
+        # 2e. Collect tt-smi, its offline dependency wheelhouse (preferring RISE riscv64 wheels),
+        #     and a modern pip wheel (Ubuntu 24.04 stock pip 24.0 lacks manylinux_*_riscv64 tags)
         rvdk_prog 80 "Blackhole ${BLACKHOLE_VERSION}: collecting offline tt-smi ${TT_SMI_VERSION} wheelhouse..."
         "$BPIP" wheel \
             --prefer-binary \
@@ -681,6 +697,7 @@ else
             --find-links "${BUILD_DIR}/wheels-built" \
             -w "${BUILD_DIR}/wheels" \
             "tt-smi==${TT_SMI_VERSION}"
+        "$BPIP" download --only-binary=:all: -d "${BUILD_DIR}/wheels" pip
         cp -f "${BUILD_DIR}/wheels-built/"*.whl "${BUILD_DIR}/wheels/"
 
         # Ensure only one pyluwen & tt_umd wheel exists (ours, compiled natively for riscv64)
@@ -724,6 +741,7 @@ EOF
         rvdk_kv_write "${_BH_TMP_PKG}/BUILD_INFO.env" 0644 "Managed by RVDK (mods/blackhole/forge.sh)" \
             "BLACKHOLE_VERSION=${BLACKHOLE_VERSION}" \
             "TT_SMI_VERSION=${TT_SMI_VERSION}" \
+            "TT_UMD_VERSION=${TT_UMD_VERSION}" \
             "PYTHON_ABI=${PY_ABI}" \
             "TARGET_SLUG=${TARGET_SLUG}" \
             "KERNEL_RELEASE=${KERNEL_RELEASE}" \
@@ -790,7 +808,11 @@ EOF
     printf '%s\n' "$KMOD_NAME" | rvdk_atomic_write /etc/modules-load.d/rvdk-blackhole.conf 0644
 
     # Install offline native riscv64 tt-smi wheelhouse into /opt/rvdk/blackhole-venv
+    # Upgrade bundled pip offline first so Ubuntu 24.04 stock pip 24.0 gains manylinux_*_riscv64 tag support
     python3 -m venv --clear "$TT_VENV_DIR"
+    if compgen -G "${_BH_TMP_EXTRACT}/wheels/pip-*.whl" >/dev/null 2>&1; then
+        "${TT_VENV_DIR}/bin/pip" install -q --no-index --find-links "${_BH_TMP_EXTRACT}/wheels" --upgrade pip
+    fi
     "${TT_VENV_DIR}/bin/pip" install -q --no-index --find-links "${_BH_TMP_EXTRACT}/wheels" "tt-smi==${TT_SMI_VERSION}"
     chown -R root:root "$TT_VENV_DIR"
     chmod -R a+rX "$TT_VENV_DIR"
@@ -847,17 +869,7 @@ else
     if ! SMI_OUT="$(/usr/local/bin/tt-smi -s 2>&1)"; then
         log_fatal "tt-smi -s failed on ${TT_DEV}: ${SMI_OUT}"
     fi
-    BOARD_LINE="$(python3 -c '
-import json, sys
-try:
-    d = json.loads(sys.stdin.read())
-    di = (d.get("device_info") or [{}])[0]
-    bi = di.get("board_info") or {}
-    fi = di.get("firmwares") or {}
-    print(f"board={bi.get(\"board_type\",\"unknown\")},fw={fi.get(\"fw_bundle_version\",\"unknown\")}")
-except Exception:
-    print("board=unknown,fw=unknown")
-' <<< "$SMI_OUT" 2>/dev/null || echo "board=unknown,fw=unknown")"
+    BOARD_LINE="$(python3 -c 'import json, sys; d = json.loads(sys.stdin.read()); di = (d.get("device_info") or [{}])[0]; bi = di.get("board_info") or {}; fi = di.get("firmwares") or {}; print("board=" + str(bi.get("board_type", "unknown")) + ",fw=" + str(fi.get("fw_bundle_version", "unknown")))' <<< "$SMI_OUT" 2>/dev/null || echo "board=unknown,fw=unknown")"
 
     if [[ "$ARTIFACTS_CHANGED" == "false" ]]; then
         log_skip "Tenstorrent Blackhole operational (${TT_DEV}, ${BOARD_LINE})"
