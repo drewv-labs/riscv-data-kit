@@ -434,7 +434,7 @@ PY
     case "${catalog_slug}:${bundle_name}" in
         # Standalone embedded fallback for verified rvdk-v2 release digests:
         spacemit-k1-6.6.63-ky:hailo-4.24.0-spacemit-k1-6.6.63-ky.tar.zst)
-            printf 'f3a452896526597bc16ceff93578470f78f7be5c8b85121f89d21f096f229775\n'
+            printf 'cb66e109c39975ca3e7d07759033fb2e332ce167b51a981d499934bf94fd5e01\n'
             ;;
         starfive-jh7110-6.12.5-starfive:hailo-4.24.0-starfive-jh7110-6.12.5-starfive.tar.zst)
             printf 'bb55525439ef31172131099340e4005e4bdafbbba5ba2b4a636736d6ead031e0\n'
@@ -696,6 +696,12 @@ else
 
         rvdk_kit_probe_cflags gcc
         OPT_FLAGS="$RVDK_OPT_CFLAGS"
+        # SpacemiT X60 traps misaligned RVV 1.0 element stores (vse16.v, scause=6) on
+        # packed HailoRT LayerInfo structs under Linux 6.6.63-ky; strip RVV 'v' while
+        # preserving Zba/Zbb/Zbc/Zbs bitmanip and hardware unaligned scalar access.
+        if [[ "$TARGET_SLUG" == "spacemit-k1" ]]; then
+            OPT_FLAGS="${OPT_FLAGS//rv64gcv/rv64gc}"
+        fi
         log_info "Selected silicon build profile: OPT_FLAGS='${OPT_FLAGS}' | parallel jobs=${BUILD_JOBS} | kernel=${KERNEL_RELEASE}"
 
         rm -rf "$BUILD_DIR"
