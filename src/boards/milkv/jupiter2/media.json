@@ -10,9 +10,10 @@
       "mode": "fastboot",
       "script": "flash-ufs.sh",
       "description": "USB-C FDL/fastboot Ubuntu 26.04 UEFI bundle for Milk-V Jupiter 2 (SPI NOR + onboard UFS/NVMe)",
-      "image": "spacemit-k3-ubuntu-26.04-20260920-desktop-riscv64.tar.gz",
-      "url": "https://archive.spacemit.com/image/k3/version/ubuntu/26.04/20260920/ubuntu-26.04-preinstalled-desktop-riscv64.tar.gz",
-      "sha256": "2de58bf1e203dc40a9c6342cd8d6243107a1a65b1e72a48c61a5af74c75af447",
+      "image": "spacemit-k3-ubuntu-26.04-20260920-desktop-riscv64.tar.zst",
+      "sha256": "6c1a8dd3f381eb96a7dd27a045d1e516172f389b8a0513997f7b54683853540e",
+      "fallback_url": "https://archive.spacemit.com/image/k3/version/ubuntu/26.04/20260920/ubuntu-26.04-preinstalled-desktop-riscv64.tar.gz",
+      "fallback_sha256": "2de58bf1e203dc40a9c6342cd8d6243107a1a65b1e72a48c61a5af74c75af447",
       "post_flash_notes": [
         "======================================================================",
         " Milk-V Jupiter 2 (SpacemiT K3) USB-C Fastboot Bring-Up & Day-0 Bootstrap:",

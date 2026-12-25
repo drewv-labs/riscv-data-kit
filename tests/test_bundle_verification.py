@@ -1176,10 +1176,11 @@ _pg_verify_local_repo_debs "{stage_dir}"
 
 
 class TestReadmeBundleAlignment:
-    def test_readme_uses_https_orangepi_and_documents_bundle_verification_flags(self) -> None:
+    def test_readme_uses_reachable_orangepi_and_documents_bundle_verification_flags(self) -> None:
         readme_text = README_PATH.read_text(encoding="utf-8")
-        assert "http://www.orangepi.org/" not in readme_text
-        assert "https://www.orangepi.org/" in readme_text
+        # www.orangepi.org does not listen on port 443 (HTTPS refuses connections); HTTP is canonical.
+        assert "https://www.orangepi.org/" not in readme_text
+        assert "http://www.orangepi.org/" in readme_text
         assert "--allow-remote-sha256" in readme_text
         assert "--bundle-sha256" in readme_text
         assert "--force-build" in readme_text

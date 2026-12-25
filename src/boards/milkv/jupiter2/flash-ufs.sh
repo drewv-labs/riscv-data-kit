@@ -139,7 +139,7 @@ Milk-V Jupiter 2 onboard SPI NOR (FSBL, ESOS, OpenSBI, EDK2 UEFI) and onboard
 UFS / block storage over USB-C FDL/fastboot.
 
 Options:
-  -i, --image <path>           Local fastboot .tar.gz archive or unpacked firmware directory
+  -i, --image <path>           Local fastboot .tar.zst/.tar.gz archive or unpacked firmware directory
       --sha256 <hex64>         Expected SHA-256 digest for custom or remote archive
       --allow-remote-sha256    Trust same-origin .sha256 sidecar when unpinned
       --insecure-skip-sha256   Bypass mandatory SHA-256 verification (NOT recommended)
@@ -154,12 +154,114 @@ Options:
   -h, --help                   Show this help message
 
 Hardware Entry (USB-C FDL / Download Mode):
-  1. Power off the Milk-V Jupiter 2 completely.
-  2. Hold the physical FDL (Download) button on the board.
-  3. While holding FDL, connect a USB-C data cable from this workstation to
-     Jupiter 2's full-featured Type-C port, then release FDL.
-  4. Verify visibility with `fastboot devices` and run `rvdk flash jupiter2 ufs`.
+  1. Unplug PWR USB-C to power off the Milk-V Jupiter 2 completely.
+  2. Connect a USB-C data cable from this workstation to the inner USB-C port
+     labeled OTG on Jupiter 2.
+  3. Hold the middle FDL (Download) button, plug PWR USB-C back in (green
+     START LED turns on), then release FDL.
+  4. On macOS, click Allow on the USB accessory popup. Then run:
+     `rvdk flash jupiter2 ufs --ssh-key auto` (RVDK automatically activates
+     USB configuration 1 on SpacemiT 0x361c:0x1001 for macOS fastboot).
 EOF
+}
+
+_jptr2_macos_activate_usb() {
+    [[ "$(uname -s)" == "Darwin" ]] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - <<'PY' 2>/dev/null || true
+import ctypes, os, sys
+
+lib_path = None
+for cand in (
+    "/opt/homebrew/lib/libusb-1.0.dylib",
+    "/usr/local/lib/libusb-1.0.dylib",
+):
+    if os.path.isfile(cand):
+        lib_path = cand
+        break
+if not lib_path:
+    sys.exit(2)
+
+lib = ctypes.CDLL(lib_path)
+lib.libusb_init.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+lib.libusb_get_device_list.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))]
+lib.libusb_get_device_list.restype = ctypes.c_ssize_t
+lib.libusb_get_device_descriptor.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+lib.libusb_open.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+lib.libusb_get_configuration.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+lib.libusb_set_configuration.argtypes = [ctypes.c_void_p, ctypes.c_int]
+lib.libusb_close.argtypes = [ctypes.c_void_p]
+lib.libusb_free_device_list.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+lib.libusb_exit.argtypes = [ctypes.c_void_p]
+
+class DevDesc(ctypes.Structure):
+    _fields_ = [
+        ("bLength", ctypes.c_uint8), ("bDescriptorType", ctypes.c_uint8),
+        ("bcdUSB", ctypes.c_uint16), ("bDeviceClass", ctypes.c_uint8),
+        ("bDeviceSubClass", ctypes.c_uint8), ("bDeviceProtocol", ctypes.c_uint8),
+        ("bMaxPacketSize0", ctypes.c_uint8), ("idVendor", ctypes.c_uint16),
+        ("idProduct", ctypes.c_uint16), ("bcdDevice", ctypes.c_uint16),
+        ("iManufacturer", ctypes.c_uint8), ("iProduct", ctypes.c_uint8),
+        ("iSerialNumber", ctypes.c_uint8), ("bNumConfigurations", ctypes.c_uint8),
+    ]
+
+ctx = ctypes.c_void_p()
+if lib.libusb_init(ctypes.byref(ctx)) != 0:
+    sys.exit(0)
+devs = ctypes.POINTER(ctypes.c_void_p)()
+cnt = lib.libusb_get_device_list(ctx, ctypes.byref(devs))
+activated = 0
+try:
+    for i in range(max(cnt, 0)):
+        dd = DevDesc()
+        if lib.libusb_get_device_descriptor(devs[i], ctypes.byref(dd)) == 0 and dd.idVendor == 0x361C:
+            h = ctypes.c_void_p()
+            if lib.libusb_open(devs[i], ctypes.byref(h)) == 0:
+                try:
+                    cfg = ctypes.c_int(-1)
+                    if lib.libusb_get_configuration(h, ctypes.byref(cfg)) == 0 and cfg.value == 0:
+                        if lib.libusb_set_configuration(h, 1) == 0:
+                            activated += 1
+                finally:
+                    lib.libusb_close(h)
+finally:
+    if cnt >= 0:
+        lib.libusb_free_device_list(devs, 1)
+    lib.libusb_exit(ctx)
+if activated > 0:
+    print(f"activated={activated}")
+PY
+}
+
+_jptr2_fb_devices() {
+    local fb_bin="$1"
+    if [[ "${EUID:-$(id -u)}" -eq 0 || "$(uname -s)" == "Darwin" ]]; then
+        "$fb_bin" devices 2>/dev/null || true
+    else
+        sudo "$fb_bin" devices 2>/dev/null || true
+    fi
+}
+
+_jptr2_wait_fb_ready() {
+    local fb_bin="$1"
+    local timeout_sec="${2:-15}"
+    local elapsed=0
+    local fb_devs=""
+    local act_out=""
+    while (( elapsed <= timeout_sec * 2 )); do
+        act_out="$(_jptr2_macos_activate_usb)"
+        if [[ -n "$act_out" ]]; then
+            sleep 0.4
+        fi
+        fb_devs="$(_jptr2_fb_devices "$fb_bin")"
+        if [[ -n "$fb_devs" ]]; then
+            printf '%s\n' "$fb_devs"
+            return 0
+        fi
+        sleep 0.5
+        elapsed=$(( elapsed + 1 ))
+    done
+    return 1
 }
 
 _jptr2_run_fb() {
@@ -180,6 +282,7 @@ _jptr2_run_fb() {
         fi
         if (( attempt < retry )); then
             log_warn "fastboot $* failed (attempt ${attempt}/${retry}); retrying..."
+            _jptr2_macos_activate_usb >/dev/null || true
             sleep 1
         fi
         attempt=$(( attempt + 1 ))
@@ -390,17 +493,21 @@ print(doc.get("name", "Milk-V Jupiter 2 (K3)"))
 print(m.get("image", ""))
 print(m.get("url", ""))
 print(m.get("sha256", ""))
+print(m.get("fallback_url", ""))
+print(m.get("fallback_sha256", ""))
 print("---NOTES---")
 print("\n".join(m.get("post_flash_notes") or []))
 PY
 )"
 
-    local board_name default_img manifest_url manifest_sha
+    local board_name default_img manifest_url manifest_sha fallback_url fallback_sha
     {
         IFS= read -r board_name
         IFS= read -r default_img
         IFS= read -r manifest_url
         IFS= read -r manifest_sha
+        IFS= read -r fallback_url
+        IFS= read -r fallback_sha
     } <<< "$parsed_spec"
     local post_notes="${parsed_spec#*---NOTES---}"
     post_notes="${post_notes#$'\n'}"
@@ -469,26 +576,54 @@ PY
             log_fatal "Custom image/directory not found: ${image_path}"
         fi
     else
-        [[ -n "$default_img" && -n "$manifest_url" ]] || log_fatal "Incomplete 'ufs' fastboot manifest in ${manifest_path}."
+        [[ -n "$default_img" ]] || log_fatal "Incomplete 'ufs' fastboot manifest in ${manifest_path}."
+        local mirror_url="${RVDK_MIRROR_URL:-https://github.com/drewv-labs/riscv-data-kit/releases/download/rvdk-v2}"
+        local primary_url="${manifest_url:-${mirror_url}/${default_img}}"
         mkdir -p "$cache_dir"
         image_path="${cache_dir}/${default_img}"
+        local active_url="$primary_url"
         local active_sha="${cli_sha256:-$manifest_sha}"
         if [[ -f "$image_path" ]]; then
             log_ok "Found cached fastboot bundle: ${image_path}"
         else
-            log_info "Downloading ${manifest_url}..."
+            log_info "Downloading ${primary_url}..."
             _FB_PART_FILE="${image_path}.part"
-            if ! curl --proto '=https' --tlsv1.2 -fL --retry 3 -C - -o "$_FB_PART_FILE" "$manifest_url"; then
+            if curl --proto '=https' --tlsv1.2 -fL --retry 3 -C - -o "$_FB_PART_FILE" "$primary_url"; then
+                mv -f "$_FB_PART_FILE" "$image_path"
+                _FB_PART_FILE=""
+                chown "$REAL_USER" "$image_path" 2>/dev/null || true
+                log_ok "Cached fastboot bundle: ${image_path}"
+            else
                 rm -f "$_FB_PART_FILE" 2>/dev/null || true
                 _FB_PART_FILE=""
-                log_fatal "Failed to download ${manifest_url}."
+                if [[ -n "$fallback_url" ]]; then
+                    log_warn "Primary download failed (${primary_url}); falling back to ${fallback_url}..."
+                    local fb_name
+                    fb_name="$(basename "${fallback_url%%\?*}")"
+                    [[ "$fb_name" == "ubuntu-"* ]] && fb_name="spacemit-k3-${fb_name}"
+                    image_path="${cache_dir}/${fb_name}"
+                    active_url="$fallback_url"
+                    active_sha="${cli_sha256:-$fallback_sha}"
+                    if [[ -f "$image_path" ]]; then
+                        log_ok "Found cached fallback fastboot bundle: ${image_path}"
+                    else
+                        _FB_PART_FILE="${image_path}.part"
+                        if ! curl --proto '=https' --tlsv1.2 -fL --retry 3 -C - -o "$_FB_PART_FILE" "$fallback_url"; then
+                            rm -f "$_FB_PART_FILE" 2>/dev/null || true
+                            _FB_PART_FILE=""
+                            log_fatal "Failed to download ${primary_url} and fallback ${fallback_url}."
+                        fi
+                        mv -f "$_FB_PART_FILE" "$image_path"
+                        _FB_PART_FILE=""
+                        chown "$REAL_USER" "$image_path" 2>/dev/null || true
+                        log_ok "Cached fallback fastboot bundle: ${image_path}"
+                    fi
+                else
+                    log_fatal "Failed to download ${primary_url}."
+                fi
             fi
-            mv -f "$_FB_PART_FILE" "$image_path"
-            _FB_PART_FILE=""
-            chown "$REAL_USER" "$image_path" 2>/dev/null || true
-            log_ok "Cached fastboot bundle: ${image_path}"
         fi
-        _rvdk_flash_verify_sha256 "$image_path" "${image_path}.sha256" "${manifest_url}.sha256" "$active_sha" "$skip_sha256" "$REAL_USER" "$allow_remote_sha256" "true"
+        _rvdk_flash_verify_sha256 "$image_path" "${image_path}.sha256" "${active_url}.sha256" "$active_sha" "$skip_sha256" "$REAL_USER" "$allow_remote_sha256" "true"
     fi
 
     if [[ -z "$stage_dir" ]]; then
@@ -513,7 +648,24 @@ PY
             log_info "Extracting $(basename "$image_path") into ${stage_dir}..."
             rm -rf "$stage_dir" "$stage_stamp"
             _FB_EXTRACT_TMP="$(mktemp -d "${cache_dir}/.jptr2-ufs-extract.XXXXXX")"
-            tar -xzf "$image_path" -C "$_FB_EXTRACT_TMP"
+            case "$image_path" in
+                *.tar.zst|*.tzst)
+                    command -v zstd >/dev/null 2>&1 || log_fatal "Missing 'zstd' CLI required to extract $(basename "$image_path")."
+                    zstd -dc "$image_path" | tar -xf - -C "$_FB_EXTRACT_TMP"
+                    ;;
+                *.tar.xz|*.txz)
+                    tar -xJf "$image_path" -C "$_FB_EXTRACT_TMP"
+                    ;;
+                *.tar.gz|*.tgz)
+                    tar -xzf "$image_path" -C "$_FB_EXTRACT_TMP"
+                    ;;
+                *.tar)
+                    tar -xf "$image_path" -C "$_FB_EXTRACT_TMP"
+                    ;;
+                *)
+                    log_fatal "Unsupported fastboot archive format: $(basename "$image_path") (expected .tar.zst, .tar.gz, .tar.xz, or .tar)."
+                    ;;
+            esac
             # Handle archives with a single top-level directory wrapper
             local payload_root="$_FB_EXTRACT_TMP"
             if [[ ! -f "${payload_root}/partition_universal.json" ]]; then
@@ -560,15 +712,18 @@ PY
         active_stage="$_FB_WORK_COPY"
     fi
 
-    # Check fastboot USB-C FDL device visibility
+    # Check fastboot USB-C FDL device visibility (activates macOS 0x361c active_cfg=0 -> 1 automatically)
     local fb_devs=""
-    if [[ "${EUID:-$(id -u)}" -eq 0 || "$os_type" == "Darwin" ]]; then
-        fb_devs="$("$fb_bin" devices 2>/dev/null || true)"
-    else
-        fb_devs="$(sudo "$fb_bin" devices 2>/dev/null || true)"
-    fi
+    fb_devs="$(_jptr2_wait_fb_ready "$fb_bin" 5 || true)"
     if [[ -z "$fb_devs" ]]; then
-        log_fatal "No USB-C fastboot device detected ('fastboot devices' returned empty). Power off Jupiter 2, hold the FDL button, connect the USB-C data cable to the full-featured Type-C port, release FDL, and re-run."
+        if [[ "$os_type" == "Darwin" ]] && command -v ioreg >/dev/null 2>&1; then
+            local ioreg_out=""
+            ioreg_out="$(ioreg -p IOUSB -w0 -l 2>/dev/null || true)"
+            if [[ "$ioreg_out" == *'"idVendor" = 13852'* ]]; then
+                log_fatal "Detected SpacemiT USB download gadget (0x361c) in macOS IOKit, but fastboot cannot see it because macOS leaves vendor-specific devices unconfigured (active_cfg=0). Install libusb ('brew install libusb') so RVDK can activate USB configuration 1 automatically, then re-run."
+            fi
+        fi
+        log_fatal "No USB-C fastboot device detected ('fastboot devices' returned empty). Unplug PWR USB-C, connect USB-C data cable to the inner OTG port, hold the middle FDL button while plugging PWR USB-C back in, release FDL, and re-run."
     fi
     log_info "Detected fastboot device: $(head -n1 <<< "$fb_devs")"
 
@@ -601,11 +756,17 @@ PY
         _jptr2_run_fb "$fb_bin" 3 "false" stage "$fsbl_bin"
         _jptr2_run_fb "$fb_bin" 1 "false" continue
         sleep 2
+        _jptr2_wait_fb_ready "$fb_bin" 15 >/dev/null \
+            || log_fatal "Timed out waiting for FSBL fastboot re-enumeration after staging FSBL.bin."
         _jptr2_run_fb "$fb_bin" 1 "true" oem "speed:super-speed" || true
+        sleep 1
+        _jptr2_wait_fb_ready "$fb_bin" 15 >/dev/null || true
         log_info "Staging temporary RAM u-boot.itb fastboot server..."
         _jptr2_run_fb "$fb_bin" 3 "false" stage "$uboot_itb"
         _jptr2_run_fb "$fb_bin" 1 "false" continue
         sleep 2
+        _jptr2_wait_fb_ready "$fb_bin" 20 >/dev/null \
+            || log_fatal "Timed out waiting for U-Boot fastboot server re-enumeration after staging u-boot.itb."
     else
         log_info "Target already in U-Boot fastboot server mode; proceeding directly to partition flash."
     fi
