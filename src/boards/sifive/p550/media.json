@@ -28,6 +28,54 @@
         "      => reset",
         "======================================================================"
       ]
+    },
+    "rockos": {
+      "mode": "fastboot",
+      "script": "flash-rockos.sh",
+      "description": "RockOS 20250630_20250818 (Debian 6.6.88 + 1.8GHz + 19.95 TOPS NPU) eMMC fastboot flasher",
+      "release": "20250630_20250818",
+      "image": "root-rockos-20250818-234921.ext4.zst",
+      "url": "https://mirror.iscas.ac.cn/rockos/images/generic/20250630_20250818/root-rockos-20250818-234921.ext4.zst",
+      "sha256": "4d9f6997635c91a4c4223162269abaaf07c232f759075394688aa00c4ecd197b",
+      "fallback_url": "https://fast-mirror.isrc.ac.cn/rockos/images/generic/20250630_20250818/root-rockos-20250818-234921.ext4.zst",
+      "fallback_sha256": "4d9f6997635c91a4c4223162269abaaf07c232f759075394688aa00c4ecd197b",
+      "artifacts": {
+        "bootloader": {
+          "file": "bootloader_secboot_ddr5_hifive-p550.bin",
+          "url": "https://mirror.iscas.ac.cn/rockos/images/generic/20250630_20250818/bootloader_secboot_ddr5_hifive-p550.bin",
+          "fallback_url": "https://fast-mirror.isrc.ac.cn/rockos/images/generic/20250630_20250818/bootloader_secboot_ddr5_hifive-p550.bin",
+          "sha256": "91c109b4b17e32806ee07579bf6bf25b851edfa98f50575282806083c1fbf560"
+        },
+        "boot": {
+          "file": "boot-rockos-20250818-234921.ext4.zst",
+          "url": "https://mirror.iscas.ac.cn/rockos/images/generic/20250630_20250818/boot-rockos-20250818-234921.ext4.zst",
+          "fallback_url": "https://fast-mirror.isrc.ac.cn/rockos/images/generic/20250630_20250818/boot-rockos-20250818-234921.ext4.zst",
+          "sha256": "a31ec33f450908393bfbba7c909b52e3d039d962f4a401277dbfade2f58fff42"
+        },
+        "root": {
+          "file": "root-rockos-20250818-234921.ext4.zst",
+          "url": "https://mirror.iscas.ac.cn/rockos/images/generic/20250630_20250818/root-rockos-20250818-234921.ext4.zst",
+          "fallback_url": "https://fast-mirror.isrc.ac.cn/rockos/images/generic/20250630_20250818/root-rockos-20250818-234921.ext4.zst",
+          "sha256": "4d9f6997635c91a4c4223162269abaaf07c232f759075394688aa00c4ecd197b"
+        }
+      },
+      "post_flash_notes": [
+        "======================================================================",
+        " SiFive HiFive Premier P550 RockOS Post-Flash & Day-0 Bring-Up:",
+        "   1. In the P550 U-Boot UART console (115200 8N1 on 3rd FTDI port):",
+        "      Press Ctrl+C to exit fastboot, run 'reset', and unplug the USB-A",
+        "      fastboot cable from rear connector #10 to avoid xHCI port errors.",
+        "   2. First SSH login (default creds: debian / debian, or key-only if",
+        "      flashed with '--ssh-key auto'):",
+        "      ssh debian@<p550-ip>",
+        "   3. Activate onboard 19.95 TOPS NPU (optional, for AI/NPU workloads):",
+        "      sudo apt-get update && sudo apt-get install -y es-sdk-npu",
+        "      sudo modprobe eic7700_dsp && sudo modprobe eic7700_npu",
+        "   4. Run RVDK Day-0 headless bootstrap (install curl first on stock RockOS):",
+        "      sudo apt-get install -y curl",
+        "      curl -fsSL https://rvdk.drewv-labs.dev/bootstrap.sh | sudo bash -s -- --user rvadmin --hostname rv-p550 --nopasswd",
+        "======================================================================"
+      ]
     }
   },
   "quirks": [

@@ -209,7 +209,7 @@ EOF
     esac
 done
 
-_jptr2_pkg_installed() {
+_jupiter2_pkg_installed() {
     [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == "install ok installed" ]]
 }
 
@@ -226,7 +226,7 @@ if [[ "$ACTION" == "status" ]]; then
         _net_state="enabled (rvdk-jupiter2-net-tune.service)"
     fi
     _bloat_state="absent (reclaimed)"
-    if _jptr2_pkg_installed chromium || _jptr2_pkg_installed chromium-browser; then
+    if _jupiter2_pkg_installed chromium || _jupiter2_pkg_installed chromium-browser; then
         _bloat_state="installed"
     fi
     printf "  • NVMe / UFS Queue  : %s\n" "$_st_state"
@@ -295,20 +295,20 @@ log_info "Converging Milk-V Jupiter 2 (SpacemiT K3) Board DeepTune (--tune ${TUN
 # 1. PURGE VENDOR UBUNTU 26.04 DESKTOP SHOWCASE BLOAT (PRESERVING K3 BSP)
 # ==============================================================================
 rvdk_prog 30 "Jupiter 2 Board DeepTune: purging vendor desktop browser/multimedia bloat..."
-JPTR2_BLOAT_PKGS=(
+JUPITER2_BLOAT_PKGS=(
     chromium
     chromium-browser
     gstreamer1.0-plugins-bad
 )
 
-JPTR2_INSTALLED_BLOAT=()
-for pkg in "${JPTR2_BLOAT_PKGS[@]}"; do
-    if _jptr2_pkg_installed "$pkg"; then
-        JPTR2_INSTALLED_BLOAT+=("$pkg")
+JUPITER2_INSTALLED_BLOAT=()
+for pkg in "${JUPITER2_BLOAT_PKGS[@]}"; do
+    if _jupiter2_pkg_installed "$pkg"; then
+        JUPITER2_INSTALLED_BLOAT+=("$pkg")
     fi
 done
 
-if [[ ${#JPTR2_INSTALLED_BLOAT[@]} -gt 0 ]] && command -v apt-get >/dev/null 2>&1; then
+if [[ ${#JUPITER2_INSTALLED_BLOAT[@]} -gt 0 ]] && command -v apt-get >/dev/null 2>&1; then
     if command -v apt-mark >/dev/null 2>&1; then
         for _pin in \
             openssh-server \
@@ -318,16 +318,16 @@ if [[ ${#JPTR2_INSTALLED_BLOAT[@]} -gt 0 ]] && command -v apt-get >/dev/null 2>&
             grub-efi-riscv64 \
             flash-kernel \
             spacemit-hardware-support; do
-            if _jptr2_pkg_installed "$_pin"; then
+            if _jupiter2_pkg_installed "$_pin"; then
                 apt-mark manual "$_pin" >/dev/null 2>&1 || true
             fi
         done
     fi
-    log_info "Purging ${#JPTR2_INSTALLED_BLOAT[@]} Jupiter 2 vendor desktop packages..."
-    apt-get purge "${APT_FLAGS[@]}" "${JPTR2_INSTALLED_BLOAT[@]}"
+    log_info "Purging ${#JUPITER2_INSTALLED_BLOAT[@]} Jupiter 2 vendor desktop packages..."
+    apt-get purge "${APT_FLAGS[@]}" "${JUPITER2_INSTALLED_BLOAT[@]}"
     apt-get autoremove "${APT_FLAGS[@]}" --purge
     apt-get clean
-    log_ok "Purged Jupiter 2 desktop bloat: ${JPTR2_INSTALLED_BLOAT[*]}"
+    log_ok "Purged Jupiter 2 desktop bloat: ${JUPITER2_INSTALLED_BLOAT[*]}"
 else
     log_skip "Milk-V Jupiter 2 vendor desktop bloat already absent"
 fi

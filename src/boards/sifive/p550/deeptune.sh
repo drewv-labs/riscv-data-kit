@@ -206,7 +206,8 @@ PLAT_DRV_BASE="${RVDK_P550_PLAT_DRV_BASE:-/sys/bus/platform/drivers}"
 _p550_hdmi_active() {
     [[ -e "${PLAT_DRV_BASE}/dw-hdmi-eswin/502a0000.hdmi" ]] \
         || [[ -e "${PLAT_DRV_BASE}/es-dc/502c0000.display_control" ]] \
-        || [[ -e "${PLAT_DRV_BASE}/es_drm/soc:display-subsystem" ]]
+        || [[ -e "${PLAT_DRV_BASE}/es_drm/soc:display-subsystem" ]] \
+        || [[ -e "${PLAT_DRV_BASE}/es_drm/soc:display-subsystem@0" ]]
 }
 
 if [[ "$ACTION" == "status" ]]; then
@@ -260,8 +261,19 @@ case "$TUNE_REQUEST" in
     *)                       log_fatal "Invalid --tune '${TUNE_REQUEST}' (expected: data | ai | iot)" ;;
 esac
 
+_p550_fusb_is_builtin() {
+    if awk '$1 == "fusb303b" { found=1 } END { exit !found }' /proc/modules 2>/dev/null; then
+        return 1
+    fi
+    if [[ -d /sys/bus/i2c/drivers/fusb303b && ! -e /sys/bus/i2c/drivers/fusb303b/module ]]; then
+        return 0
+    fi
+    grep -qsE '(^|/)fusb303b\.ko$' "/lib/modules/$(uname -r)/modules.builtin" 2>/dev/null
+}
+
 _p550_fusb_converged() {
     local modprobe_conf="/etc/modprobe.d/90-rvdk-p550-fusb303b.conf"
+    local persist_unit="/etc/systemd/system/rvdk-p550-fusb-off.service"
     local d
     [[ -f "$modprobe_conf" && ! -L "$modprobe_conf" ]] || return 1
     grep -qs '^blacklist fusb303b$' "$modprobe_conf" 2>/dev/null || return 1
@@ -272,6 +284,12 @@ _p550_fusb_converged() {
         for d in /sys/bus/i2c/drivers/fusb303b/[0-9]*-*; do
             [[ -e "$d" ]] && return 1
         done
+    fi
+    if _p550_fusb_is_builtin; then
+        if command -v systemctl >/dev/null 2>&1 && [[ ! -f "$persist_unit" || ! -r "$persist_unit" ]]; then
+            return 1
+        fi
+        return 0
     fi
     if ps -eo comm 2>/dev/null | awk '$1 ~ /^irq\/[0-9]+-fusb303/ { found=1 } END { exit !found }'; then
         return 1

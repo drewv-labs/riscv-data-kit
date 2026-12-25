@@ -119,7 +119,7 @@ _rvdk_infer_from_dt_model() {
         *"aibox-k3"*|*"firefly"*k3*)
             echo "spacemit/k3|firefly/aibox-k3|aiboxk3|" ;;
         *"jupiter 2"*|*"jupiter2"*|*"jupiter-2"*|*"spacemit k3"*|*"spacemit-k3"*|*"k3-pico"*|*"k3 pico"*|*"k3"*)
-            echo "spacemit/k3|milkv/jupiter2|jptr2|" ;;
+            echo "spacemit/k3|milkv/jupiter2|jupiter2|" ;;
         *"bpi-f3"*|*"banana pi f3"*)
             echo "spacemit/k1|bananapi/f3|bpif3|" ;;
         *"bpi-cm6"*|*"banana pi cm6"*)
@@ -168,7 +168,7 @@ rvdk_normalize_board_id() {
             echo "bananapi/f3" ;;
         cm6|bpicm6|bpi-cm6|bananapi-cm6|bananapi/cm6|bananapi/bpi-cm6|banana-pi/cm6)
             echo "bananapi/cm6" ;;
-        jupiter2|jupiter-2|jptr2|milkv-jupiter2|milkv-jupiter-2|milkv/jupiter2|milk-v/jupiter2|milk-v/jupiter-2)
+        jupiter2|jupiter-2|milkv-jupiter2|milkv-jupiter-2|milkv/jupiter2|milk-v/jupiter2|milk-v/jupiter-2)
             echo "milkv/jupiter2" ;;
         jupiter|jptr1|jupiter1|milkv-jupiter|milkv/jupiter|milk-v/jupiter)
             echo "milkv/jupiter" ;;
@@ -329,7 +329,7 @@ rvdk_kit_resolve() {
             orangepi/rv)                tag="opirv"; factory_user="${factory_user:-user}" ;;
             orangepi/rv2|orangepi/r2s)  tag="${board##*/}"; factory_user="${factory_user:-orangepi}" ;;
             milkv/jupiter)              tag="jptr1" ;;
-            milkv/jupiter2)             tag="jptr2" ;;
+            milkv/jupiter2)             tag="jupiter2" ;;
             firefly/aibox-k3)           tag="aiboxk3" ;;
             bananapi/f3)                tag="bpif3" ;;
             bananapi/cm6)               tag="bpicm6" ;;
@@ -359,7 +359,7 @@ rvdk_kit_resolve() {
             sifive/fu740)          board="sifive/unmatched";         tag="unmatched" ;;
             starfive/jh7110)       board="starfive/vf2";             tag="vf2"; factory_user="user" ;;
             spacemit/k1)           board="milkv/jupiter";            tag="jptr1" ;;
-            spacemit/k3)           board="milkv/jupiter2";           tag="jptr2" ;;
+            spacemit/k3)           board="milkv/jupiter2";           tag="jupiter2" ;;
             ultrarisc/dp1000)      board="milkv/titan";              tag="titan" ;;
             tenstorrent/atlantis)  board="tenstorrent/atlantis";     tag="atlantis" ;;
             tenstorrent/blackhole) board="tenstorrent/blackhole";    tag="blackhole" ;;

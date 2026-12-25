@@ -867,6 +867,18 @@ else
         if [[ "$FORCE_BUILD" == "false" ]]; then
             rvdk_prog 50 "PG 18.7: indexing local PGDG repository..."
             update_local_repo
+            # Verify prebuilt bundle shared-library ABI is satisfiable on this OS
+            # (e.g. Ubuntu 24.04 libicu74/libldap2 bundle vs Debian/RockOS libicu72).
+            _sim_out=""
+            if ! _sim_out="$(apt-get install -s --no-install-recommends "postgresql-${PG_VERSION}" "postgresql-client-${PG_VERSION}" 2>&1)"; then
+                if [[ "${PREBUILT_ONLY:-false}" == "true" ]]; then
+                    log_fatal "Prebuilt PostgreSQL ${PG_VERSION} bundle (${TARGET_SLUG}) has unmet host OS dependencies under --prebuilt-only:\n${_sim_out}"
+                fi
+                log_warn "Prebuilt PostgreSQL ${PG_VERSION} bundle (${TARGET_SLUG}) is ABI-incompatible with host OS (${RVDK_OS_ID:-linux}); purging incompatible .debs and falling back to verified PGDG source compilation..."
+                _pg_purge_local_repo_cache "$LOCAL_REPO_DIR"
+                rm -f "$LOCAL_LIST"
+                FORCE_BUILD="true"
+            fi
         fi
     fi
 

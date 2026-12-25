@@ -8,6 +8,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import zlib
 from pathlib import Path
 from types import ModuleType
@@ -20,7 +21,7 @@ VALID_SHA256 = "a" * 64
 
 def _load_rvdk_ci() -> ModuleType:
     ci_path = REPO_ROOT / "src" / "tools" / "rvdk_ci.py"
-    spec = importlib.util.spec_from_file_location("rvdk_ci_jptr2", ci_path)
+    spec = importlib.util.spec_from_file_location("rvdk_ci_jupiter2", ci_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -134,7 +135,7 @@ class TestJupiter2KitAndManifest:
             check=False,
         )
         assert proc.returncode == 0, proc.stderr
-        assert proc.stdout.strip() == "spacemit/k3|milkv/jupiter2|jptr2|"
+        assert proc.stdout.strip() == "spacemit/k3|milkv/jupiter2|jupiter2|"
 
     def test_kit_dt_model_jupiter1_remains_k1(self) -> None:
         kit_sh = REPO_ROOT / "src" / "lib" / "kit.sh"
@@ -153,7 +154,7 @@ class TestJupiter2KitAndManifest:
 
     @pytest.mark.parametrize(
         "alias",
-        ["jupiter2", "jupiter-2", "jptr2", "milkv-jupiter2", "milkv-jupiter-2", "milkv/jupiter2", "milk-v/jupiter2", "milk-v/jupiter-2"],
+        ["jupiter2", "jupiter-2", "milkv-jupiter2", "milkv-jupiter-2", "milkv/jupiter2", "milk-v/jupiter2", "milk-v/jupiter-2"],
     )
     def test_kit_and_flash_aliases_resolve_jupiter2(self, alias: str) -> None:
         kit_sh = REPO_ROOT / "src" / "lib" / "kit.sh"
@@ -446,6 +447,7 @@ exit 0
 
         env = dict(os.environ)
         env["PATH"] = f"{fake_bin}:{env['PATH']}"
+        env["RVDK_JUPITER2_FASTBOOT_TRANSPORT"] = "cli"
 
         script = REPO_ROOT / "src" / "boards" / "milkv" / "jupiter2" / "flash-ufs.sh"
         proc = subprocess.run(
@@ -465,6 +467,109 @@ exit 0
         assert any(c.startswith("flash gpt ") and c.endswith("partition_universal.json") for c in calls)
         assert any(c.startswith("flash writable ") for c in calls)
         assert "reboot" in calls
+
+    def test_k3_fastboot_sparse_slicing_roundtrips_bit_exact(self, tmp_path: Path) -> None:
+        mod_path = REPO_ROOT / "src" / "boards" / "milkv" / "jupiter2" / "k3_fastboot.py"
+        spec = importlib.util.spec_from_file_location("k3_fastboot", mod_path)
+        assert spec is not None and spec.loader is not None
+        k3_fb = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = k3_fb
+        spec.loader.exec_module(k3_fb)
+
+        blk_sz = 4096
+        # Mix non-zero blocks, zero runs, and a non-aligned tail across 48 blocks (192 KiB)
+        blocks = [
+            (bytes([i & 0xFF]) * blk_sz) if (i % 5 in (0, 1)) else (b"\x00" * blk_sz)
+            for i in range(48)
+        ]
+        src_data = b"".join(blocks)
+        src_file = tmp_path / "writable.ext4"
+        src_file.write_bytes(src_data)
+
+        # Simulate dirty UFS pre-filled with 0xAA to prove FILL(0) zeroes stale blocks while DONT_CARE preserves prior slices
+        disk = bytearray(b"\xaa" * len(src_data))
+        max_dl = 64 * 1024
+        slices = list(k3_fb.iter_sparse_slices(src_file, max_download_bytes=max_dl))
+        assert len(slices) >= 2
+
+        for _idx, _start, _end, total_blks, buf in slices:
+            assert len(buf) <= max_dl
+            magic, maj, min_, fh_sz, ch_sz, s_blk_sz, s_total_blks, s_chunks, _ck = struct.unpack_from("<I4H4I", buf, 0)
+            assert (magic, maj, min_, fh_sz, ch_sz, s_blk_sz, s_total_blks) == (
+                0xED26FF3A,
+                1,
+                0,
+                28,
+                12,
+                blk_sz,
+                total_blks,
+            )
+            pos = fh_sz
+            disk_blk = 0
+            for _ in range(s_chunks):
+                ctype, _res, c_blks, c_total = struct.unpack_from("<2H2I", buf, pos)
+                pos += ch_sz
+                data_len = c_total - ch_sz
+                if ctype == 0xCAC1:  # RAW
+                    assert data_len == c_blks * blk_sz
+                    disk[disk_blk * blk_sz : (disk_blk + c_blks) * blk_sz] = buf[pos : pos + data_len]
+                elif ctype == 0xCAC2:  # FILL
+                    assert data_len == 4
+                    pat = buf[pos : pos + 4]
+                    disk[disk_blk * blk_sz : (disk_blk + c_blks) * blk_sz] = pat * ((c_blks * blk_sz) // 4)
+                elif ctype == 0xCAC3:  # DONT_CARE
+                    assert data_len == 0
+                else:
+                    raise AssertionError(f"Unknown chunk type {ctype:#x}")
+                pos += data_len
+                disk_blk += c_blks
+            assert pos == len(buf)
+            assert disk_blk == total_blks
+
+        assert bytes(disk) == src_data
+
+    def test_k3_fastboot_session_protocol_and_fail_handling(self, tmp_path: Path) -> None:
+        mod_path = REPO_ROOT / "src" / "boards" / "milkv" / "jupiter2" / "k3_fastboot.py"
+        spec = importlib.util.spec_from_file_location("k3_fastboot_proto", mod_path)
+        assert spec is not None and spec.loader is not None
+        k3_fb = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = k3_fb
+        spec.loader.exec_module(k3_fb)
+
+        class FakeTransport:
+            label = "fake:0x361c:0x1001"
+            max_packet_size = 512
+
+            def __init__(self, replies: list[bytes]) -> None:
+                self.replies = list(replies)
+                self.writes: list[bytes] = []
+
+            def write(self, data: bytes | memoryview, timeout_ms: int = 30000) -> None:
+                _ = timeout_ms
+                self.writes.append(bytes(data))
+
+            def read(self, length: int = 4096, timeout_ms: int = 10000) -> bytes:
+                _ = (length, timeout_ms)
+                return self.replies.pop(0)
+
+            def close(self) -> None:
+                return
+
+        tr = FakeTransport([
+            b"INFOwarming up",
+            b"OKAY1.0",
+            b"DATA00000004",
+            b"OKAY",
+            b"OKAY",
+            b"FAILunknown variable",
+        ])
+        sess = k3_fb.FastbootSession(tr)
+        assert sess.getvar("version-brom") == "1.0"
+        payload = tmp_path / "env.bin"
+        payload.write_bytes(b"ABCD")
+        sess.flash_file("env", payload, max_download_bytes=1024 * 1024)
+        assert sess.getvar("nonexistent") is None
+        assert tr.writes == [b"getvar:version-brom", b"download:00000004", b"ABCD", b"flash:env", b"getvar:nonexistent"]
 
 
 class TestJupiter2DeepTuneScripts:

@@ -266,16 +266,28 @@ rvdk_apt_normalize_mirrors() {
         fi
     fi
 
-    # Purge any leftover CN cached index files in /var/lib/apt/lists/
+    # Purge any leftover CN cached index files in /var/lib/apt/lists/ whose mirror
+    # host is no longer configured in active APT sources (preserves active vendor
+    # repos such as RockOS mirror.iscas.ac.cn/rockos/* so Pass-2 stays [SKIP]).
     local stale_cn_lists="false"
     if [[ -d /var/lib/apt/lists ]]; then
-        if find /var/lib/apt/lists -maxdepth 1 -type f \( \
-            -name '*huaweicloud*' -o -name '*tsinghua*' -o -name '*aliyun*' \
-            -o -name '*ustc.edu*' -o -name '*bfsu.edu*' -o -name '*163.com*' \
-            -o -name '*tencent*' -o -name '*iscas.ac.cn*' -o -name '*cn.archive.ubuntu*' \
-        \) 2>/dev/null | grep -q .; then
-            stale_cn_lists="true"
-        fi
+        local _cn_tok
+        for _cn_tok in huaweicloud tsinghua aliyun ustc.edu bfsu.edu 163.com tencent iscas.ac.cn cn.archive.ubuntu; do
+            if [[ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -name "*${_cn_tok}*" -print -quit 2>/dev/null)" ]]; then
+                local _tok_active="false"
+                for f in ${src_files[@]+"${src_files[@]}"}; do
+                    [[ -f "$f" ]] || continue
+                    if awk -v tok="$_cn_tok" '!/^[[:space:]]*#/ && index($0, tok) { found=1; exit } END { exit !found }' "$f" 2>/dev/null; then
+                        _tok_active="true"
+                        break
+                    fi
+                done
+                if [[ "$_tok_active" != "true" ]]; then
+                    stale_cn_lists="true"
+                    break
+                fi
+            fi
+        done
     fi
 
     export _RVDK_APT_MIRRORS_CHECKED="1"

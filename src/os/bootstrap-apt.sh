@@ -777,6 +777,33 @@ Pin-Priority: -10"
                 apt-mark manual openssh-server >/dev/null 2>&1 || true
             fi
         fi
+        # Stop active display managers and reap lingering DM user sessions (e.g.
+        # lightdm's user@<uid> slice on Debian/RockOS) before purging so package
+        # postrm `deluser lightdm` does not fail with EBUSY (userdel exit 8).
+        local _dm_pkg _dm_user _dm_wait
+        for _dm_pkg in "${purge_list[@]}"; do
+            case "$_dm_pkg" in
+                lightdm|gdm3|sddm)
+                    if command -v systemctl >/dev/null 2>&1; then
+                        systemctl stop "${_dm_pkg}.service" >/dev/null 2>&1 || true
+                        [[ "$_dm_pkg" == "gdm3" ]] && systemctl stop gdm.service >/dev/null 2>&1 || true
+                    fi
+                    _dm_user="$_dm_pkg"
+                    [[ "$_dm_pkg" == "gdm3" ]] && _dm_user="Debian-gdm"
+                    if id -u "$_dm_user" >/dev/null 2>&1; then
+                        command -v loginctl >/dev/null 2>&1 && loginctl terminate-user "$_dm_user" >/dev/null 2>&1 || true
+                        command -v pkill >/dev/null 2>&1 && pkill -u "$_dm_user" >/dev/null 2>&1 || true
+                        if command -v pgrep >/dev/null 2>&1; then
+                            for _dm_wait in 1 2 3 4 5 6; do
+                                pgrep -u "$_dm_user" >/dev/null 2>&1 || break
+                                sleep 0.5
+                            done
+                            pgrep -u "$_dm_user" >/dev/null 2>&1 && command -v pkill >/dev/null 2>&1 && pkill -9 -u "$_dm_user" >/dev/null 2>&1 || true
+                        fi
+                    fi
+                    ;;
+            esac
+        done
         apt-get purge "${APT_FLAGS[@]}" "${purge_list[@]}"
         apt-get autoremove "${APT_FLAGS[@]}" --purge
         apt-get clean

@@ -509,7 +509,6 @@ aliases = {
     "banana-pi/cm6": "bananapi/cm6",
     "jupiter2": "milkv/jupiter2",
     "jupiter-2": "milkv/jupiter2",
-    "jptr2": "milkv/jupiter2",
     "milkv-jupiter2": "milkv/jupiter2",
     "milkv-jupiter-2": "milkv/jupiter2",
     "milkv/jupiter2": "milkv/jupiter2",

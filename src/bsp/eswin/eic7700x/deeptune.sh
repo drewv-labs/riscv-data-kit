@@ -279,6 +279,19 @@ print_status() {
         gpu_mod+=" [boot: enabled]"
     fi
 
+    local npu_mod="unloaded"
+    if awk '$1 == "eic7700_npu" { found=1 } END { exit !found }' /proc/modules 2>/dev/null; then
+        npu_mod="loaded (eic7700_npu)"
+        [[ -e /dev/npu0 ]] && npu_mod+=" [/dev/npu0]"
+    elif ! modinfo eic7700_npu >/dev/null 2>&1; then
+        npu_mod="unavailable (kernel lacks eic7700_npu)"
+    fi
+    if grep -qs '^blacklist eic7700_npu$' "$MODPROBE_SOC" "$LEGACY_MODPROBE" 2>/dev/null; then
+        npu_mod+=" [boot: blacklisted]"
+    else
+        npu_mod+=" [boot: enabled]"
+    fi
+
     local irq_svc="inactive"
     systemctl is-enabled --quiet eic7700x-irq-affinity.service 2>/dev/null && irq_svc="enabled"
 
@@ -289,6 +302,7 @@ print_status() {
 
     log_info "Layer 2 SoC (eswin/eic7700x):"
     printf "  • PowerVR GPU/AI    : %s\n" "$gpu_mod"
+    printf "  • ESWIN Native NPU  : %s\n" "$npu_mod"
     printf "  • CPUFreq Governor  : %s\n" "$cpufreq_gov"
     printf "  • PLIC IRQ Balancer : %s (%s)\n" "$irq_svc" "$IRQ_UNIT"
 }
@@ -373,16 +387,16 @@ SOC_AUDIO_MODS=(
 
 TARGET_MODS=("${SOC_AUDIO_MODS[@]}")
 if [[ "$TUNE_MODE" == "data" ]]; then
-    TARGET_MODS=(pvrsrvkm "${TARGET_MODS[@]}")
+    TARGET_MODS=(pvrsrvkm eic7700_npu eic7700_dsp "${TARGET_MODS[@]}")
 elif [[ "$TUNE_MODE" == "iot" ]]; then
-    TARGET_MODS=(pvrsrvkm es_drm dw_hdmi_eswin dw_hdmi_cec "${TARGET_MODS[@]}")
+    TARGET_MODS=(pvrsrvkm eic7700_npu eic7700_dsp es_drm dw_hdmi_eswin dw_hdmi_cec "${TARGET_MODS[@]}")
 fi
 
 _eic_modprobe_desc=""
 if [[ "$TUNE_MODE" == "data" ]]; then
-    _eic_modprobe_desc=" and PowerVR BXM-4-64 GPU (pvrsrvkm)"
+    _eic_modprobe_desc=", PowerVR BXM-4-64 GPU (pvrsrvkm), and ESWIN NPU/DSP (eic7700_npu/dsp)"
 elif [[ "$TUNE_MODE" == "iot" ]]; then
-    _eic_modprobe_desc=", PowerVR GPU (pvrsrvkm), and HDMI/DRM"
+    _eic_modprobe_desc=", PowerVR GPU (pvrsrvkm), ESWIN NPU/DSP, and HDMI/DRM"
 fi
 WANT_MODPROBE="$(printf '# Managed by RVDK (bsp/eswin/eic7700x/deeptune.sh | tune=%s)\n# Suppresses EIC7700X ALSA codec%s modules.' "$TUNE_LABEL" "$_eic_modprobe_desc")"
 for m in "${TARGET_MODS[@]}"; do
@@ -413,6 +427,19 @@ if [[ "$TUNE_MODE" == "ai" ]]; then
         fi
     else
         log_skip "PowerVR compute/GPU module (pvrsrvkm) already loaded for '${TUNE_LABEL}' tune"
+    fi
+    if awk '$1 == "eic7700_npu" { found=1 } END { exit !found }' /proc/modules 2>/dev/null; then
+        log_skip "ESWIN EIC7700X native NPU module (eic7700_npu) already loaded for '${TUNE_LABEL}' tune"
+    elif modinfo eic7700_npu >/dev/null 2>&1; then
+        if [[ -r /lib/firmware/eic7700_dsp_fw ]]; then
+            if modprobe eic7700_dsp 2>/dev/null && modprobe eic7700_npu 2>/dev/null; then
+                log_ok "Loaded ESWIN EIC7700X native NPU/DSP modules (eic7700_dsp, eic7700_npu) live for '${TUNE_LABEL}' tune"
+            else
+                log_warn "Unable to load ESWIN EIC7700X NPU/DSP modules live; inspect 'dmesg | grep -iE \"eswin-dsp|eswin_npu\"'"
+            fi
+        else
+            log_warn "ESWIN EIC7700X NPU kernel module present but /lib/firmware/eic7700_dsp_fw is missing (install 'es-sdk-npu' on RockOS to activate /dev/npu0)"
+        fi
     fi
 fi
 

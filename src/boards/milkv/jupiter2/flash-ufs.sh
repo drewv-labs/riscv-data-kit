@@ -46,7 +46,7 @@ if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
         # shellcheck source=src/lib/common.sh
         source "${_REPO_ROOT}/lib/common.sh"
     else
-        log_info()  { printf "\033[1;36m[RVDK:JPTR2-FASTBOOT]\033[0m %s\n" "$1"; }
+        log_info()  { printf "\033[1;36m[RVDK:JUPITER2-FASTBOOT]\033[0m %s\n" "$1"; }
         log_ok()    { printf "\033[1;32m  [OK]\033[0m %s\n" "$1"; }
         log_skip()  { printf "\033[1;33m[SKIP]\033[0m %s\n" "$1"; }
         log_warn()  { printf "\033[1;33m[WARN]\033[0m %s\n" "$1" >&2; }
@@ -82,7 +82,7 @@ if [[ -z "${_RVDK_FLASH_SH_LOADED:-}" && -f "${_REPO_ROOT}/lib/flash.sh" ]]; the
     source "${_REPO_ROOT}/lib/flash.sh"
 fi
 
-rvdk_log_init "RVDK:JPTR2-FASTBOOT"
+rvdk_log_init "RVDK:JUPITER2-FASTBOOT"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
     for _hb_dir in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/sbin; do
@@ -98,7 +98,7 @@ _FB_PART_FILE=""
 _FB_EXTRACT_TMP=""
 _FB_WORK_COPY=""
 
-_jptr2_fb_cleanup() {
+_jupiter2_fb_cleanup() {
     if [[ -n "${_FB_PART_FILE:-}" && -f "${_FB_PART_FILE}" ]]; then
         rm -f "${_FB_PART_FILE}" 2>/dev/null || true
         _FB_PART_FILE=""
@@ -118,13 +118,13 @@ _jptr2_fb_cleanup() {
     fi
 }
 
-_jptr2_register_cleanup() {
+_jupiter2_register_cleanup() {
     if typeset -f rvdk_register_cleanup >/dev/null 2>&1; then
-        rvdk_register_cleanup _jptr2_fb_cleanup
+        rvdk_register_cleanup _jupiter2_fb_cleanup
     elif [[ -z "$(trap -p EXIT 2>/dev/null || true)" ]]; then
-        trap '_jptr2_fb_cleanup' EXIT
-        trap '_jptr2_fb_cleanup; trap - EXIT INT; kill -INT $$' INT
-        trap '_jptr2_fb_cleanup; trap - EXIT TERM; kill -TERM $$' TERM
+        trap '_jupiter2_fb_cleanup' EXIT
+        trap '_jupiter2_fb_cleanup; trap - EXIT INT; kill -INT $$' INT
+        trap '_jupiter2_fb_cleanup; trap - EXIT TERM; kill -TERM $$' TERM
     fi
 }
 
@@ -148,6 +148,7 @@ Options:
       --nor-only               Flash SPI NOR firmware partitions only (skip UFS/block GPT & rootfs)
       --blk-only               Flash UFS/block GPT & rootfs only (skip SPI NOR MTD firmware)
       --skip-ec                Skip optional Embedded Controller (ec.bin) firmware update
+      --transport <mode>       Fastboot transport: auto | libusb | cli (default: libusb on macOS, cli on Linux)
   -n, --dry-run                Validate manifest, host tools, and flash plan without USB writes
       --force                  Accepted for CLI parity
   -y, --yes                    Skip interactive confirmation prompt
@@ -165,7 +166,7 @@ Hardware Entry (USB-C FDL / Download Mode):
 EOF
 }
 
-_jptr2_macos_activate_usb() {
+_jupiter2_macos_activate_usb() {
     [[ "$(uname -s)" == "Darwin" ]] || return 0
     command -v python3 >/dev/null 2>&1 || return 0
     python3 - <<'PY' 2>/dev/null || true
@@ -233,7 +234,7 @@ if activated > 0:
 PY
 }
 
-_jptr2_fb_devices() {
+_jupiter2_fb_devices() {
     local fb_bin="$1"
     if [[ "${EUID:-$(id -u)}" -eq 0 || "$(uname -s)" == "Darwin" ]]; then
         "$fb_bin" devices 2>/dev/null || true
@@ -242,18 +243,18 @@ _jptr2_fb_devices() {
     fi
 }
 
-_jptr2_wait_fb_ready() {
+_jupiter2_wait_fb_ready() {
     local fb_bin="$1"
     local timeout_sec="${2:-15}"
     local elapsed=0
     local fb_devs=""
     local act_out=""
     while (( elapsed <= timeout_sec * 2 )); do
-        act_out="$(_jptr2_macos_activate_usb)"
+        act_out="$(_jupiter2_macos_activate_usb)"
         if [[ -n "$act_out" ]]; then
             sleep 0.4
         fi
-        fb_devs="$(_jptr2_fb_devices "$fb_bin")"
+        fb_devs="$(_jupiter2_fb_devices "$fb_bin")"
         if [[ -n "$fb_devs" ]]; then
             printf '%s\n' "$fb_devs"
             return 0
@@ -264,7 +265,7 @@ _jptr2_wait_fb_ready() {
     return 1
 }
 
-_jptr2_run_fb() {
+_jupiter2_run_fb() {
     local fb_bin="$1"
     local retry="$2"
     local skip_fail="$3"
@@ -282,7 +283,7 @@ _jptr2_run_fb() {
         fi
         if (( attempt < retry )); then
             log_warn "fastboot $* failed (attempt ${attempt}/${retry}); retrying..."
-            _jptr2_macos_activate_usb >/dev/null || true
+            _jupiter2_macos_activate_usb >/dev/null || true
             sleep 1
         fi
         attempt=$(( attempt + 1 ))
@@ -294,7 +295,7 @@ _jptr2_run_fb() {
     log_fatal "fastboot command failed after ${retry} attempt(s): $*"
 }
 
-_jptr2_getvar() {
+_jupiter2_getvar() {
     local fb_bin="$1"
     local var_name="$2"
     local out=""
@@ -306,7 +307,7 @@ _jptr2_getvar() {
     awk -v k="${var_name}:" 'index($0, k) == 1 { sub("^[^:]*:[[:space:]]*", ""); print; exit }' <<< "$out"
 }
 
-_jptr2_resolve_part_json() {
+_jupiter2_resolve_part_json() {
     local stage_dir="$1"
     local size_str="$2"
     if [[ -f "${stage_dir}/partition_${size_str}.json" ]]; then
@@ -326,21 +327,21 @@ _jptr2_resolve_part_json() {
     return 1
 }
 
-_jptr2_flash_part_table() {
+_jupiter2_flash_part_table() {
     local fb_bin="$1"
     local stage_dir="$2"
     local var_name="$3"
     local phase_label="$4"
 
     local size_val=""
-    size_val="$(_jptr2_getvar "$fb_bin" "$var_name")"
+    size_val="$(_jupiter2_getvar "$fb_bin" "$var_name")"
     if [[ -z "$size_val" || "${size_val,,}" == "null" ]]; then
         log_warn "Target reported ${var_name}='${size_val:-<empty>}'; skipping ${phase_label} phase."
         return 0
     fi
 
     local part_json=""
-    if ! part_json="$(_jptr2_resolve_part_json "$stage_dir" "$size_val")"; then
+    if ! part_json="$(_jupiter2_resolve_part_json "$stage_dir" "$size_val")"; then
         log_fatal "No matching partition table found in ${stage_dir} for ${var_name}='${size_val}'."
     fi
 
@@ -375,18 +376,18 @@ PY
         if [[ "$kind" == "FORMAT" ]]; then
             fmt="$pname"
             [[ -n "$fmt" ]] || log_fatal "Missing 'format' field in ${part_json}."
-            _jptr2_run_fb "$fb_bin" 3 "false" flash "$fmt" "$part_json"
+            _jupiter2_run_fb "$fb_bin" 3 "false" flash "$fmt" "$part_json"
         elif [[ "$kind" == "PART" ]]; then
             [[ -f "$pfile" ]] || log_fatal "Missing partition payload for '${pname}': ${pfile}"
             log_info "  -> fastboot flash ${pname} ($(basename "$pfile"))"
-            _jptr2_run_fb "$fb_bin" 3 "false" flash "$pname" "$pfile"
+            _jupiter2_run_fb "$fb_bin" 3 "false" flash "$pname" "$pfile"
         fi
     done <<< "$parsed_parts"
 
     log_ok "Completed ${phase_label} flash (${var_name}=${size_val})"
 }
 
-_jptr2_seed_staged_ssh() {
+_jupiter2_seed_staged_ssh() {
     local work_dir="$1"
     local ssh_key_file="$2"
     local ssh_user_hint="$3"
@@ -417,13 +418,13 @@ _jptr2_seed_staged_ssh() {
     local cidata_img="${work_dir}/cidata.vfat"
     if [[ -f "$cidata_img" ]] && command -v mcopy >/dev/null 2>&1 && typeset -f _rvdk_patch_cloud_init_userdata_expire >/dev/null 2>&1; then
         local tmp_in tmp_out patch_rc=0
-        tmp_in="$(mktemp "${TMPDIR:-/tmp}/rvdk_jptr2_ud_in.XXXXXX")"
-        tmp_out="$(mktemp "${TMPDIR:-/tmp}/rvdk_jptr2_ud_out.XXXXXX")"
+        tmp_in="$(mktemp "${TMPDIR:-/tmp}/rvdk_jupiter2_ud_in.XXXXXX")"
+        tmp_out="$(mktemp "${TMPDIR:-/tmp}/rvdk_jupiter2_ud_out.XXXXXX")"
         _RVDK_TMPFILES+=("$tmp_in" "$tmp_out")
-        if mcopy -i "$cidata_img" ::/user-data "$tmp_in" >/dev/null 2>&1; then
+        if mcopy -i "$cidata_img" ::/user-data - > "$tmp_in" 2>/dev/null && [[ -s "$tmp_in" ]]; then
             _rvdk_patch_cloud_init_userdata_expire "$tmp_in" "$tmp_out" || patch_rc=$?
             if (( patch_rc == 0 )) && [[ -s "$tmp_out" ]]; then
-                if mcopy -o -i "$cidata_img" "$tmp_out" ::/user-data >/dev/null 2>&1; then
+                if mcopy -n -o -i "$cidata_img" "$tmp_out" ::/user-data </dev/null >/dev/null 2>&1; then
                     log_ok "Cleared CIDATA chpasswd forced-expiry (cidata.vfat:/user-data)"
                 fi
             fi
@@ -444,6 +445,7 @@ main() {
     local nor_only="false"
     local blk_only="false"
     local skip_ec="false"
+    local transport="${RVDK_JUPITER2_FASTBOOT_TRANSPORT:-auto}"
     local dry_run="false"
     local skip_confirm="false"
 
@@ -460,6 +462,8 @@ main() {
             --nor-only)              nor_only="true"; shift ;;
             --blk-only)              blk_only="true"; shift ;;
             --skip-ec)               skip_ec="true"; shift ;;
+            --transport)             [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."; transport="$2"; shift 2 ;;
+            --transport=*)           transport="${1#*=}"; [[ -z "$transport" ]] && log_fatal "Option '--transport=' requires an argument."; shift ;;
             -n|--dry-run)            dry_run="true"; shift ;;
             --force)                 shift ;;
             -y|--yes)                skip_confirm="true"; shift ;;
@@ -467,6 +471,11 @@ main() {
             *)                       log_fatal "Unknown argument: $1 (try --help)" ;;
         esac
     done
+
+    case "$transport" in
+        auto|libusb|cli) ;;
+        *) log_fatal "Invalid --transport '${transport}' (expected auto, libusb, or cli)." ;;
+    esac
 
     if [[ "$nor_only" == "true" && "$blk_only" == "true" ]]; then
         log_fatal "Cannot combine --nor-only with --blk-only."
@@ -534,6 +543,16 @@ PY
         fi
     fi
 
+    local k3_py="${_SCRIPT_DIR}/k3_fastboot.py"
+    local active_transport="$transport"
+    if [[ "$active_transport" == "auto" ]]; then
+        if [[ "$os_type" == "Darwin" && -f "$k3_py" ]]; then
+            active_transport="libusb"
+        else
+            active_transport="cli"
+        fi
+    fi
+
     local fb_bin=""
     fb_bin="$(command -v fastboot || true)"
 
@@ -547,11 +566,14 @@ PY
         local scope="SPI-NOR+UFS/BLK"
         [[ "$nor_only" == "true" ]] && scope="SPI-NOR-only"
         [[ "$blk_only" == "true" ]] && scope="UFS/BLK-only"
-        log_ok "[DRY-RUN] Preflight passed for milkv/jupiter2 (ufs | fastboot | ${scope}, ${plan_src}, fastboot=${fb_bin:-missing}, skip_ec=${skip_ec}${resolved_ssh_key:+, ssh_key=${resolved_ssh_key}}); zero downloads or USB writes performed."
+        log_ok "[DRY-RUN] Preflight passed for milkv/jupiter2 (ufs | fastboot | ${scope}, transport=${active_transport}, ${plan_src}, fastboot=${fb_bin:-missing}, skip_ec=${skip_ec}${resolved_ssh_key:+, ssh_key=${resolved_ssh_key}}); zero downloads or USB writes performed."
         return 0
     fi
 
-    if [[ -z "$fb_bin" ]]; then
+    if [[ "$active_transport" == "libusb" ]]; then
+        [[ -f "$k3_py" ]] || log_fatal "Missing persistent libusb fastboot helper: ${k3_py}"
+        command -v python3 >/dev/null 2>&1 || log_fatal "Missing 'python3' required for persistent libusb fastboot transport."
+    elif [[ -z "$fb_bin" ]]; then
         if [[ "$os_type" == "Darwin" ]]; then
             log_fatal "Missing 'fastboot' CLI required for Milk-V Jupiter 2 USB-C flashing. Run: brew install android-platform-tools"
         else
@@ -559,7 +581,7 @@ PY
         fi
     fi
 
-    _jptr2_register_cleanup
+    _jupiter2_register_cleanup
 
     local stage_dir=""
     if [[ -n "$image_path" ]]; then
@@ -628,8 +650,8 @@ PY
 
     if [[ -z "$stage_dir" ]]; then
         mkdir -p "$cache_dir"
-        stage_dir="${cache_dir}/jptr2-ufs-stage"
-        local stage_stamp="${cache_dir}/jptr2-ufs-stage.rvdk-stage.sha256"
+        stage_dir="${cache_dir}/jupiter2-ufs-stage"
+        local stage_stamp="${cache_dir}/jupiter2-ufs-stage.rvdk-stage.sha256"
         local archive_sha
         archive_sha="$(rvdk_sha256_file "$image_path")"
 
@@ -647,7 +669,7 @@ PY
         else
             log_info "Extracting $(basename "$image_path") into ${stage_dir}..."
             rm -rf "$stage_dir" "$stage_stamp"
-            _FB_EXTRACT_TMP="$(mktemp -d "${cache_dir}/.jptr2-ufs-extract.XXXXXX")"
+            _FB_EXTRACT_TMP="$(mktemp -d "${cache_dir}/.jupiter2-ufs-extract.XXXXXX")"
             case "$image_path" in
                 *.tar.zst|*.tzst)
                     command -v zstd >/dev/null 2>&1 || log_fatal "Missing 'zstd' CLI required to extract $(basename "$image_path")."
@@ -697,41 +719,54 @@ PY
     # so the verified cached stage stays pristine and immutable.
     local active_stage="$stage_dir"
     if [[ -n "$resolved_ssh_key" && "$nor_only" != "true" ]]; then
-        _FB_WORK_COPY="$(mktemp -d "${cache_dir}/.jptr2-ufs-sshwork.XXXXXX")"
+        _FB_WORK_COPY="$(mktemp -d "${cache_dir}/.jupiter2-ufs-sshwork.XXXXXX")"
         local item base
         for item in "${stage_dir}"/*; do
             [[ -e "$item" ]] || continue
             base="$(basename "$item")"
             if [[ "$base" == "writable.ext4" || "$base" == "cidata.vfat" ]]; then
-                cp -f "$item" "${_FB_WORK_COPY}/${base}"
+                if [[ "$os_type" == "Darwin" ]]; then
+                    cp -c "$item" "${_FB_WORK_COPY}/${base}" 2>/dev/null || cp -f "$item" "${_FB_WORK_COPY}/${base}"
+                else
+                    cp -f "$item" "${_FB_WORK_COPY}/${base}"
+                fi
             else
                 ln -s "$item" "${_FB_WORK_COPY}/${base}"
             fi
         done
-        _jptr2_seed_staged_ssh "$_FB_WORK_COPY" "$resolved_ssh_key" "$cli_ssh_user" "$os_type"
+        _jupiter2_seed_staged_ssh "$_FB_WORK_COPY" "$resolved_ssh_key" "$cli_ssh_user" "$os_type"
         active_stage="$_FB_WORK_COPY"
     fi
 
-    # Check fastboot USB-C FDL device visibility (activates macOS 0x361c active_cfg=0 -> 1 automatically)
+    # Check fastboot USB-C FDL device visibility
     local fb_devs=""
-    fb_devs="$(_jptr2_wait_fb_ready "$fb_bin" 5 || true)"
-    if [[ -z "$fb_devs" ]]; then
-        if [[ "$os_type" == "Darwin" ]] && command -v ioreg >/dev/null 2>&1; then
-            local ioreg_out=""
-            ioreg_out="$(ioreg -p IOUSB -w0 -l 2>/dev/null || true)"
-            if [[ "$ioreg_out" == *'"idVendor" = 13852'* ]]; then
-                log_fatal "Detected SpacemiT USB download gadget (0x361c) in macOS IOKit, but fastboot cannot see it because macOS leaves vendor-specific devices unconfigured (active_cfg=0). Install libusb ('brew install libusb') so RVDK can activate USB configuration 1 automatically, then re-run."
-            fi
+    if [[ "$active_transport" == "libusb" ]]; then
+        # Descriptor-only scan via libusb (zero bulk I/O before confirmation so BootROM DATA0/DATA1 toggle stays synced)
+        fb_devs="$(python3 "$k3_py" detect 2>/dev/null || true)"
+        if [[ -z "$fb_devs" ]]; then
+            log_fatal "No USB-C fastboot device detected via libusb. Unplug PWR USB-C, connect USB-C data cable to the inner OTG port, hold the middle FDL button while plugging PWR USB-C back in, release FDL, and re-run (ensure 'brew install libusb' is installed)."
         fi
-        log_fatal "No USB-C fastboot device detected ('fastboot devices' returned empty). Unplug PWR USB-C, connect USB-C data cable to the inner OTG port, hold the middle FDL button while plugging PWR USB-C back in, release FDL, and re-run."
+        log_info "Detected fastboot device (libusb): $(head -n1 <<< "$fb_devs")"
+    else
+        fb_devs="$(_jupiter2_wait_fb_ready "$fb_bin" 5 || true)"
+        if [[ -z "$fb_devs" ]]; then
+            if [[ "$os_type" == "Darwin" ]] && command -v ioreg >/dev/null 2>&1; then
+                local ioreg_out=""
+                ioreg_out="$(ioreg -p IOUSB -w0 -l 2>/dev/null || true)"
+                if [[ "$ioreg_out" == *'"idVendor" = 13852'* ]]; then
+                    log_fatal "Detected SpacemiT USB download gadget (0x361c) in macOS IOKit, but fastboot cannot see it because macOS leaves vendor-specific devices unconfigured (active_cfg=0). Install libusb ('brew install libusb') and use '--transport libusb', then re-run."
+                fi
+            fi
+            log_fatal "No USB-C fastboot device detected ('fastboot devices' returned empty). Unplug PWR USB-C, connect USB-C data cable to the inner OTG port, hold the middle FDL button while plugging PWR USB-C back in, release FDL, and re-run."
+        fi
+        log_info "Detected fastboot device: $(head -n1 <<< "$fb_devs")"
     fi
-    log_info "Detected fastboot device: $(head -n1 <<< "$fb_devs")"
 
     if [[ "$skip_confirm" != "true" ]]; then
         local scope_desc="onboard SPI NOR + UFS/NVMe storage"
         [[ "$nor_only" == "true" ]] && scope_desc="onboard SPI NOR firmware ONLY"
         [[ "$blk_only" == "true" ]] && scope_desc="UFS/NVMe block storage ONLY"
-        printf "\033[1;33m[CONFIRM]\033[0m Flash %s on Milk-V Jupiter 2 via USB-C fastboot? [y/N]: " "$scope_desc"
+        printf "\033[1;33m[CONFIRM]\033[0m Flash %s on Milk-V Jupiter 2 via USB-C fastboot (%s)? [y/N]: " "$scope_desc" "$active_transport"
         local reply=""
         if [[ -r /dev/tty ]]; then
             read -r reply < /dev/tty || true
@@ -744,28 +779,43 @@ PY
         esac
     fi
 
+    if [[ "$active_transport" == "libusb" ]]; then
+        local -a py_args=("$k3_py" flash --stage-dir "$active_stage")
+        [[ "$nor_only" == "true" ]] && py_args+=(--nor-only)
+        [[ "$blk_only" == "true" ]] && py_args+=(--blk-only)
+        [[ "$skip_ec" == "true" ]] && py_args+=(--skip-ec)
+        if ! python3 "${py_args[@]}"; then
+            log_fatal "Persistent libusb fastboot flash failed."
+        fi
+        log_ok "${board_name} (ufs) fastboot flash complete!"
+        if [[ -n "$post_notes" ]]; then
+            printf "\n%s\n" "$post_notes"
+        fi
+        return 0
+    fi
+
     # Step 1: BootROM -> RAM FSBL -> SuperSpeed -> RAM u-boot.itb fastboot server
     local fsbl_bin="${active_stage}/factory/FSBL.bin"
     [[ -f "$fsbl_bin" ]] || fsbl_bin="${active_stage}/FSBL.bin"
     local uboot_itb="${active_stage}/u-boot.itb"
 
     local ver_brom=""
-    ver_brom="$(_jptr2_getvar "$fb_bin" "version-brom")"
+    ver_brom="$(_jupiter2_getvar "$fb_bin" "version-brom")"
     if [[ -n "$ver_brom" ]]; then
         log_info "BootROM detected (version-brom=${ver_brom}); staging FSBL.bin into RAM..."
-        _jptr2_run_fb "$fb_bin" 3 "false" stage "$fsbl_bin"
-        _jptr2_run_fb "$fb_bin" 1 "false" continue
+        _jupiter2_run_fb "$fb_bin" 3 "false" stage "$fsbl_bin"
+        _jupiter2_run_fb "$fb_bin" 1 "false" continue
         sleep 2
-        _jptr2_wait_fb_ready "$fb_bin" 15 >/dev/null \
+        _jupiter2_wait_fb_ready "$fb_bin" 15 >/dev/null \
             || log_fatal "Timed out waiting for FSBL fastboot re-enumeration after staging FSBL.bin."
-        _jptr2_run_fb "$fb_bin" 1 "true" oem "speed:super-speed" || true
+        _jupiter2_run_fb "$fb_bin" 1 "true" oem "speed:super-speed" || true
         sleep 1
-        _jptr2_wait_fb_ready "$fb_bin" 15 >/dev/null || true
+        _jupiter2_wait_fb_ready "$fb_bin" 15 >/dev/null || true
         log_info "Staging temporary RAM u-boot.itb fastboot server..."
-        _jptr2_run_fb "$fb_bin" 3 "false" stage "$uboot_itb"
-        _jptr2_run_fb "$fb_bin" 1 "false" continue
+        _jupiter2_run_fb "$fb_bin" 3 "false" stage "$uboot_itb"
+        _jupiter2_run_fb "$fb_bin" 1 "false" continue
         sleep 2
-        _jptr2_wait_fb_ready "$fb_bin" 20 >/dev/null \
+        _jupiter2_wait_fb_ready "$fb_bin" 20 >/dev/null \
             || log_fatal "Timed out waiting for U-Boot fastboot server re-enumeration after staging u-boot.itb."
     else
         log_info "Target already in U-Boot fastboot server mode; proceeding directly to partition flash."
@@ -774,27 +824,27 @@ PY
     # Step 2: Optional Embedded Controller (EC) firmware update
     if [[ "$skip_ec" != "true" && -f "${active_stage}/ec.bin" ]]; then
         log_info "Staging optional EC firmware (ec.bin)..."
-        if _jptr2_run_fb "$fb_bin" 3 "true" stage "${active_stage}/ec.bin"; then
-            _jptr2_run_fb "$fb_bin" 1 "true" oem "ec:flash" || true
+        if _jupiter2_run_fb "$fb_bin" 3 "true" stage "${active_stage}/ec.bin"; then
+            _jupiter2_run_fb "$fb_bin" 1 "true" oem "ec:flash" || true
         fi
     fi
 
     # Step 3: Flash SPI NOR MTD partitions (BootROM SPL, ESOS, OpenSBI, EDK2 UEFI)
     if [[ "$blk_only" != "true" ]]; then
-        _jptr2_flash_part_table "$fb_bin" "$active_stage" "mtd-size" "SPI NOR MTD"
+        _jupiter2_flash_part_table "$fb_bin" "$active_stage" "mtd-size" "SPI NOR MTD"
     else
         log_skip "Skipping SPI NOR MTD flash (--blk-only)"
     fi
 
     # Step 4: Flash UFS / block storage GPT partitions (esp, cidata, writable)
     if [[ "$nor_only" != "true" ]]; then
-        _jptr2_flash_part_table "$fb_bin" "$active_stage" "blk-size" "UFS/Block GPT"
+        _jupiter2_flash_part_table "$fb_bin" "$active_stage" "blk-size" "UFS/Block GPT"
     else
         log_skip "Skipping UFS/Block GPT flash (--nor-only)"
     fi
 
     log_info "Rebooting Milk-V Jupiter 2..."
-    _jptr2_run_fb "$fb_bin" 1 "true" reboot || true
+    _jupiter2_run_fb "$fb_bin" 1 "true" reboot || true
 
     log_ok "${board_name} (ufs) fastboot flash complete!"
     if [[ -n "$post_notes" ]]; then

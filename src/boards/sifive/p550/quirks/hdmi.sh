@@ -245,7 +245,8 @@ find_fb_vtcon() {
 is_hdmi_active() {
     [[ -e "${PLAT_DRV_BASE}/dw-hdmi-eswin/502a0000.hdmi" ]] \
         || [[ -e "${PLAT_DRV_BASE}/es-dc/502c0000.display_control" ]] \
-        || [[ -e "${PLAT_DRV_BASE}/es_drm/soc:display-subsystem" ]]
+        || [[ -e "${PLAT_DRV_BASE}/es_drm/soc:display-subsystem" ]] \
+        || [[ -e "${PLAT_DRV_BASE}/es_drm/soc:display-subsystem@0" ]]
 }
 
 unbind_drv_matching() {
@@ -379,6 +380,7 @@ enable_hdmi() {
     bind_drv_dev "es-dc" "502c0000.display_control"
     bind_drv_dev "dw-hdmi-eswin" "502a0000.hdmi"
     bind_drv_dev "es_drm" "soc:display-subsystem"
+    bind_drv_dev "es_drm" "soc:display-subsystem@0"
 
     local vt_path
     if vt_path="$(find_fb_vtcon)"; then

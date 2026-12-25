@@ -141,6 +141,7 @@ if ! typeset -f rvdk_sudo_preserve >/dev/null 2>&1; then
 fi
 
 MODPROBE_CONF="/etc/modprobe.d/90-rvdk-p550-fusb303b.conf"
+PERSIST_UNIT="/etc/systemd/system/rvdk-p550-fusb-off.service"
 STATE_CACHE="/run/rvdk-fusb303b.bound"
 I2C_DRV_DIR="/sys/bus/i2c/drivers/fusb303b"
 
@@ -220,6 +221,14 @@ is_mod_loaded() {
     awk '$1 == "fusb303b" { found=1 } END { exit !found }' /proc/modules 2>/dev/null
 }
 
+is_mod_builtin() {
+    is_mod_loaded && return 1
+    if [[ -d "$I2C_DRV_DIR" && ! -e "${I2C_DRV_DIR}/module" ]]; then
+        return 0
+    fi
+    grep -qsE '(^|/)fusb303b\.ko$' "/lib/modules/$(uname -r)/modules.builtin" 2>/dev/null
+}
+
 bound_i2c_devs() {
     local d
     if [[ -d "$I2C_DRV_DIR" ]]; then
@@ -240,12 +249,19 @@ is_fusb_active() {
     if [[ -n "$(bound_i2c_devs)" ]]; then
         return 0
     fi
+    if is_mod_builtin; then
+        return 1
+    fi
     has_fusb_kthread
 }
 
 print_status() {
     local mod_state="unloaded"
-    is_mod_loaded && mod_state="loaded (fusb303b.ko)"
+    if is_mod_loaded; then
+        mod_state="loaded (fusb303b.ko)"
+    elif is_mod_builtin; then
+        mod_state="built-in (kernel)"
+    fi
 
     local bound
     bound="$(bound_i2c_devs | paste -sd, -)"
@@ -256,7 +272,11 @@ print_status() {
     [[ -z "$kthreads" ]] && kthreads="none (0.0% CPU)"
 
     local boot_policy="enabled (default)"
-    [[ -f "$MODPROBE_CONF" ]] && boot_policy="blacklisted (${MODPROBE_CONF})"
+    if [[ -f "$PERSIST_UNIT" ]] && command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet rvdk-p550-fusb-off.service 2>/dev/null; then
+        boot_policy="unbound at boot (${PERSIST_UNIT})"
+    elif [[ -f "$MODPROBE_CONF" ]]; then
+        boot_policy="blacklisted (${MODPROBE_CONF})"
+    fi
 
     local irq_line=""
     irq_line="$(grep -E 'fusb303' /proc/interrupts 2>/dev/null | sed 's/^[[:space:]]*//' || true)"
@@ -310,6 +330,39 @@ blacklist fusb303b"
             printf '%s\n' "$conf_body" | rvdk_atomic_write "$MODPROBE_CONF" 0644
             _fusb_ok "Persisted boot blacklist in ${MODPROBE_CONF}"
         fi
+        if is_mod_builtin && command -v systemctl >/dev/null 2>&1; then
+            local exec_cmd="/usr/local/bin/rvdk quirk fusb off --ephemeral --quiet"
+            if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+                local self_path=""
+                self_path="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+                exec_cmd="/bin/bash ${self_path} off --ephemeral --quiet"
+            fi
+            local unit_body
+            unit_body="[Unit]
+Description=RVDK SiFive P550 Built-In FUSB303B Unbind
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=${exec_cmd}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target"
+            if [[ -f "$PERSIST_UNIT" && ! -L "$PERSIST_UNIT" ]] && printf '%s\n' "$unit_body" | cmp -s - "$PERSIST_UNIT"; then
+                if ! systemctl is-enabled --quiet rvdk-p550-fusb-off.service 2>/dev/null; then
+                    systemctl enable rvdk-p550-fusb-off.service >/dev/null 2>&1 || true
+                    _fusb_ok "Enabled boot unbind unit (${PERSIST_UNIT})"
+                else
+                    _fusb_skip "Boot unbind unit already converged (${PERSIST_UNIT})"
+                fi
+            else
+                printf '%s\n' "$unit_body" | rvdk_atomic_write "$PERSIST_UNIT" 0644
+                systemctl daemon-reload >/dev/null 2>&1 || true
+                systemctl enable rvdk-p550-fusb-off.service >/dev/null 2>&1 || true
+                _fusb_ok "Persisted built-in fusb303b boot unbind (${PERSIST_UNIT})"
+            fi
+        fi
     else
         _fusb_info "Ephemeral mode (--ephemeral): skipped writing ${MODPROBE_CONF}"
     fi
@@ -320,6 +373,12 @@ blacklist fusb303b"
 enable_fusb() {
     _fusb_info "Enabling SiFive P550 front-panel USB-C controller (fusb303b)..."
 
+    if [[ -f "$PERSIST_UNIT" ]]; then
+        command -v systemctl >/dev/null 2>&1 && systemctl disable rvdk-p550-fusb-off.service >/dev/null 2>&1 || true
+        rm -f "$PERSIST_UNIT"
+        command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
+        _fusb_ok "Removed built-in fusb303b boot unbind unit ${PERSIST_UNIT}"
+    fi
     if [[ -f "$MODPROBE_CONF" ]]; then
         rm -f "$MODPROBE_CONF"
         _fusb_ok "Removed boot blacklist ${MODPROBE_CONF}"
