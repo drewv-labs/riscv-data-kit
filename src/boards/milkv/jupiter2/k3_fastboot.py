@@ -304,13 +304,32 @@ def _rank_device(info: FastbootDeviceInfo) -> tuple[int, int, int]:
     return (vid_rank, info.bus, info.address)
 
 
+_LIBUSB_DLL: ctypes.CDLL | None = None
+_LIBUSB_CTX: ctypes.c_void_p | None = None
+
+
+def _get_libusb() -> tuple[ctypes.CDLL, ctypes.c_void_p]:
+    """Return a single process-wide (libusb DLL, libusb_context) pair.
+
+    Avoids macOS libusb `darwin_exit()` deadlocks caused by repeatedly spawning
+    and tearing down the `org.libusb.device-hotplug` CFRunLoop thread across
+    USB 2.0 -> USB 3.0 SuperSpeed re-enumerations.
+    """
+    global _LIBUSB_DLL, _LIBUSB_CTX
+    if _LIBUSB_DLL is None:
+        _LIBUSB_DLL = _load_libusb()
+    if _LIBUSB_CTX is None:
+        ctx = ctypes.c_void_p()
+        rc = _LIBUSB_DLL.libusb_init(ctypes.byref(ctx))
+        if rc != 0:
+            raise FastbootError(f"libusb_init failed: {_err_name(_LIBUSB_DLL, rc)}")
+        _LIBUSB_CTX = ctx
+    return _LIBUSB_DLL, _LIBUSB_CTX
+
+
 def detect_fastboot_devices() -> list[FastbootDeviceInfo]:
     """Enumerate fastboot-class USB devices strictly via descriptor inspection (no bulk I/O)."""
-    lib = _load_libusb()
-    ctx = ctypes.c_void_p()
-    rc = lib.libusb_init(ctypes.byref(ctx))
-    if rc != 0:
-        raise FastbootError(f"libusb_init failed: {_err_name(lib, rc)}")
+    lib, ctx = _get_libusb()
     found: list[FastbootDeviceInfo] = []
     devs = ctypes.POINTER(ctypes.c_void_p)()
     cnt = lib.libusb_get_device_list(ctx, ctypes.byref(devs))
@@ -322,7 +341,6 @@ def detect_fastboot_devices() -> list[FastbootDeviceInfo]:
     finally:
         if cnt >= 0:
             lib.libusb_free_device_list(devs, 1)
-        lib.libusb_exit(ctx)
     found.sort(key=_rank_device)
     return found
 
@@ -330,9 +348,8 @@ def detect_fastboot_devices() -> list[FastbootDeviceInfo]:
 class LibusbTransport:
     """Persistent single-handle libusb bulk transport for one fastboot stage."""
 
-    def __init__(self, lib: ctypes.CDLL, ctx: ctypes.c_void_p, handle: ctypes.c_void_p, info: FastbootDeviceInfo) -> None:
+    def __init__(self, lib: ctypes.CDLL, handle: ctypes.c_void_p, info: FastbootDeviceInfo) -> None:
         self._lib = lib
-        self._ctx = ctx
         self._handle: ctypes.c_void_p | None = handle
         self.info = info
         self.label = info.label
@@ -340,14 +357,10 @@ class LibusbTransport:
 
     @classmethod
     def open_first(cls, timeout_s: float = 15.0) -> LibusbTransport:
-        lib = _load_libusb()
+        lib, ctx = _get_libusb()
         deadline = time.monotonic() + max(timeout_s, 0.5)
         last_err = "no fastboot USB device found"
         while True:
-            ctx = ctypes.c_void_p()
-            rc = lib.libusb_init(ctypes.byref(ctx))
-            if rc != 0:
-                raise FastbootError(f"libusb_init failed: {_err_name(lib, rc)}")
             devs = ctypes.POINTER(ctypes.c_void_p)()
             cnt = lib.libusb_get_device_list(ctx, ctypes.byref(devs))
             candidates: list[tuple[FastbootDeviceInfo, ctypes.c_void_p]] = []
@@ -377,15 +390,13 @@ class LibusbTransport:
                         lib.libusb_close(handle)
                         continue
                     lib.libusb_free_device_list(devs, 1)
-                    return cls(lib, ctx, handle, info)
+                    return cls(lib, handle, info)
             except Exception:
                 if cnt >= 0:
                     lib.libusb_free_device_list(devs, 1)
-                lib.libusb_exit(ctx)
                 raise
             if cnt >= 0:
                 lib.libusb_free_device_list(devs, 1)
-            lib.libusb_exit(ctx)
             if time.monotonic() >= deadline:
                 raise FastbootError(f"Timed out waiting for fastboot USB device ({last_err})")
             time.sleep(0.25)
@@ -444,10 +455,6 @@ class LibusbTransport:
             with contextlib.suppress(Exception):
                 self._lib.libusb_close(self._handle)
             self._handle = None
-        if self._ctx:
-            with contextlib.suppress(Exception):
-                self._lib.libusb_exit(self._ctx)
-            self._ctx = ctypes.c_void_p()
 
 
 class FastbootSession:
@@ -811,7 +818,8 @@ def run_flash(stage_dir: Path, *, nor_only: bool, blk_only: bool, skip_ec: bool)
             session.command("continue", timeout_ms=5000)
             transport.close()
 
-            transport, session, uboot_ver = _open_and_probe("version", initial_delay_s=2.5, timeout_s=30.0)
+            print("[RVDK:JUPITER2-FASTBOOT] Waiting for RAM U-Boot USB re-enumeration (click Allow if macOS prompts)...", flush=True)
+            transport, session, uboot_ver = _open_and_probe("version", initial_delay_s=2.5, timeout_s=45.0)
             print(f"[RVDK:JUPITER2-FASTBOOT] Connected to RAM U-Boot fastboot server: {transport.label} (version={uboot_ver or 'unknown'})", flush=True)
         else:
             print(
