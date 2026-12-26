@@ -310,14 +310,19 @@ done
 
 if [[ ${#JUPITER2_INSTALLED_BLOAT[@]} -gt 0 ]] && command -v apt-get >/dev/null 2>&1; then
     if command -v apt-mark >/dev/null 2>&1; then
-        for _pin in \
-            openssh-server \
-            netplan.io \
-            systemd-resolved \
-            cloud-guest-utils \
-            grub-efi-riscv64 \
-            flash-kernel \
-            spacemit-hardware-support; do
+        _pin_list=(
+            openssh-server
+            netplan.io
+            systemd-resolved
+            cloud-guest-utils
+            grub-efi-riscv64
+            flash-kernel
+            spacemit-hardware-support
+        )
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+            _pin_list+=(network-manager)
+        fi
+        for _pin in "${_pin_list[@]}"; do
             if _jupiter2_pkg_installed "$_pin"; then
                 apt-mark manual "$_pin" >/dev/null 2>&1 || true
             fi

@@ -1005,8 +1005,12 @@ done
 
 _deeptune_pin_openssh_manual() {
     if command -v apt-mark >/dev/null 2>&1; then
+        local -a _pin_list=(openssh-server netplan.io systemd-resolved cloud-guest-utils)
+        if [[ "${NM_SAFE_TO_PURGE:-false}" != "true" ]]; then
+            _pin_list+=(network-manager)
+        fi
         local _pin_pkg _pin_status=""
-        for _pin_pkg in openssh-server netplan.io systemd-resolved cloud-guest-utils; do
+        for _pin_pkg in "${_pin_list[@]}"; do
             _pin_status="$(dpkg-query -W -f='${Status}\n' "$_pin_pkg" 2>/dev/null || true)"
             if [[ "$_pin_status" == "install ok installed" ]]; then
                 apt-mark manual "$_pin_pkg" >/dev/null 2>&1 || true

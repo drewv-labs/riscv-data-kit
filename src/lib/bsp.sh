@@ -188,8 +188,8 @@ EOF
             log_skip "NetworkManager is actively managing networking; skipping Netplan override"
             return 0
         fi
-        if ip -4 route show default 2>/dev/null | grep -q "dev ${target_nic}"; then
-            log_skip "Active default route already established on '${target_nic}'; skipping disruptive netplan apply"
+        if grep -rqE "(^|[[:space:]])Name=${target_nic}([[:space:]]|$)" /etc/systemd/network/ 2>/dev/null; then
+            log_skip "systemd-networkd unit already configured for '${target_nic}'; preserving active network state"
             return 0
         fi
 
@@ -199,11 +199,20 @@ network:
   version: 2
   ethernets:
     ${target_nic}:
+      renderer: networkd
       dhcp4: true
       optional: true
 EOF
-        netplan apply
-        log_ok "Persisted fallback DHCP configuration for ${target_nic} in ${np_file}"
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl enable systemd-networkd.service >/dev/null 2>&1 || true
+        fi
+        if ip -4 route show default 2>/dev/null | grep -q "dev ${target_nic}"; then
+            netplan generate >/dev/null 2>&1 || true
+            log_ok "Persisted fallback systemd-networkd DHCP for ${target_nic} in ${np_file} (takes effect on reboot; active SSH preserved)"
+        else
+            netplan apply
+            log_ok "Persisted fallback DHCP configuration for ${target_nic} in ${np_file}"
+        fi
     elif [[ -d /etc/network/interfaces.d ]]; then
         if grep -rqE "iface[[:space:]]+${target_nic}([[:space:]]|$)" /etc/network/ 2>/dev/null; then
             log_skip "Interface '${target_nic}' already persisted in /etc/network/"

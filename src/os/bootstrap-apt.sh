@@ -769,13 +769,24 @@ Pin-Priority: -10"
         if grep -rqE '^[[:space:]]*renderer:[[:space:]]*NetworkManager([[:space:]]|$)' /usr/lib/netplan /lib/netplan 2>/dev/null; then
             _had_nm_lib_netplan="true"
         fi
-        # Pin openssh-server as manually installed before removing ubuntu-server/desktop
-        # meta-packages so apt-get autoremove --purge can never reap SSH access.
+        # Pin SSH & active networking stack packages as manually installed before
+        # removing ubuntu-desktop/server meta-packages so `apt-get autoremove --purge`
+        # can never reap openssh-server, netplan.io, systemd-resolved, or active
+        # NetworkManager (Ubuntu 26.04 marks network-manager & systemd-resolved
+        # Auto-Installed: 1 under ubuntu-desktop).
         if command -v apt-mark >/dev/null 2>&1; then
-            _ssh_pkg_status="$(dpkg-query -W -f='${Status}\n' openssh-server 2>/dev/null || true)"
-            if [[ "$_ssh_pkg_status" == "install ok installed" ]]; then
-                apt-mark manual openssh-server >/dev/null 2>&1 || true
+            local -a _pin_pkgs=(openssh-server netplan.io systemd-resolved cloud-guest-utils)
+            if [[ "$_had_nm_lib_netplan" == "true" ]] \
+               || { command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager.service 2>/dev/null; }; then
+                _pin_pkgs+=(network-manager)
             fi
+            local _pin_pkg _pin_status
+            for _pin_pkg in "${_pin_pkgs[@]}"; do
+                _pin_status="$(dpkg-query -W -f='${Status}\n' "$_pin_pkg" 2>/dev/null || true)"
+                if [[ "$_pin_status" == "install ok installed" ]]; then
+                    apt-mark manual "$_pin_pkg" >/dev/null 2>&1 || true
+                fi
+            done
         fi
         # Stop active display managers and reap lingering DM user sessions (e.g.
         # lightdm's user@<uid> slice on Debian/RockOS) before purging so package

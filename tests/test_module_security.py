@@ -2269,3 +2269,156 @@ run_headless_debloat
         preserved = root_dir / "etc" / "netplan" / "01-rvdk-network-manager-all.yaml"
         assert preserved.is_file()
         assert "renderer: NetworkManager" in preserved.read_text(encoding="utf-8")
+
+    def test_debloat_pins_network_manager_and_resolved_before_autoremove(self, tmp_path: Path) -> None:
+        root_dir = tmp_path / "root"
+        (root_dir / "usr" / "lib" / "netplan").mkdir(parents=True)
+        (root_dir / "lib" / "netplan").mkdir(parents=True)
+        (root_dir / "etc" / "netplan").mkdir(parents=True)
+        (root_dir / "etc" / "apt" / "preferences.d").mkdir(parents=True)
+        (root_dir / "run" / "systemd" / "system").mkdir(parents=True)
+
+        nm_lib_yaml = root_dir / "usr" / "lib" / "netplan" / "00-network-manager-all.yaml"
+        nm_lib_yaml.write_text("network:\n  version: 2\n  renderer: NetworkManager\n", encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        apt_mark_log = tmp_path / "apt_mark.log"
+        _write_exe(
+            bin_dir / "dpkg-query",
+            '#!/usr/bin/env bash\n'
+            'case "${@: -1}" in\n'
+            '  ubuntu-desktop|openssh-server|netplan.io|systemd-resolved|network-manager)\n'
+            '    echo "install ok installed"; exit 0 ;;\n'
+            'esac\n'
+            'exit 1\n',
+        )
+        _write_exe(
+            bin_dir / "apt-mark",
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{apt_mark_log}"\nexit 0\n',
+        )
+        _write_exe(
+            bin_dir / "apt-get",
+            f'#!/usr/bin/env bash\nif [[ "$1" == "autoremove" ]]; then rm -f "{nm_lib_yaml}"; fi\nexit 0\n',
+        )
+        _write_exe(bin_dir / "netplan", "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(
+            bin_dir / "systemctl",
+            '#!/usr/bin/env bash\n'
+            'if [[ "${1:-}" == "get-default" ]]; then echo "multi-user.target"; exit 0; fi\n'
+            'if [[ "${1:-}" == "is-active" && "${3:-}" == "NetworkManager.service" ]]; then exit 0; fi\n'
+            'exit 0\n',
+        )
+
+        debloat_fn = _extract_bash_function(REPO_ROOT / "src" / "os" / "bootstrap-apt.sh", "run_headless_debloat")
+        debloat_fn = (
+            debloat_fn.replace(" /usr/lib/netplan", f" {root_dir}/usr/lib/netplan")
+            .replace(" /lib/netplan", f" {root_dir}/lib/netplan")
+            .replace("/etc/", f"{root_dir}/etc/")
+            .replace("/run/systemd/system", f"{root_dir}/run/systemd/system")
+            .replace(
+                "rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /usr/lib/snapd /root/snap /home/*/snap",
+                f"rm -rf {root_dir}/snap {root_dir}/var/snap {root_dir}/var/lib/snapd "
+                f"{root_dir}/var/cache/snapd {root_dir}/usr/lib/snapd {root_dir}/root/snap {root_dir}/home/*/snap",
+            )
+        )
+
+        sys_bin = tmp_path / "sys_bin"
+        sys_bin.mkdir()
+        (sys_bin / "bash").symlink_to(BASH_BIN)
+        for tool in (
+            "env",
+            "basename",
+            "dirname",
+            "mkdir",
+            "mktemp",
+            "cat",
+            "chmod",
+            "chown",
+            "mv",
+            "rm",
+            "grep",
+            "cmp",
+            "id",
+            "uname",
+            "tr",
+            "awk",
+            "sed",
+        ):
+            resolved = shutil.which(tool)
+            assert resolved is not None
+            (sys_bin / tool).symlink_to(resolved)
+
+        env = {"PATH": f"{bin_dir}:{sys_bin}"}
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/common.sh"
+rvdk_prog() {{ :; }}
+KEEP_GUI="false"
+DISTRO_FLAVOR="ubuntu"
+_DISTRO_TITLE="Ubuntu"
+APT_FLAGS=(-y)
+{debloat_fn}
+run_headless_debloat
+"""
+        proc = _run_bash(script, env=env)
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        pinned = apt_mark_log.read_text(encoding="utf-8").splitlines()
+        assert "manual openssh-server" in pinned
+        assert "manual netplan.io" in pinned
+        assert "manual systemd-resolved" in pinned
+        assert "manual network-manager" in pinned
+
+    def test_bsp_persists_networkd_dhcp_when_inram_route_exists_but_netplan_empty(self, tmp_path: Path) -> None:
+        fake_root = tmp_path / "root"
+        (fake_root / "etc" / "netplan").mkdir(parents=True)
+        (fake_root / "etc" / "systemd" / "network").mkdir(parents=True)
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        netplan_log = tmp_path / "netplan.log"
+        systemctl_log = tmp_path / "systemctl.log"
+        _write_exe(
+            bin_dir / "ip",
+            '#!/usr/bin/env bash\n'
+            'if [[ "$*" == *"link show end0"* ]]; then exit 0; fi\n'
+            'if [[ "$*" == *"route show default"* ]]; then echo "default via 192.0.2.1 dev end0"; exit 0; fi\n'
+            'exit 1\n',
+        )
+        _write_exe(
+            bin_dir / "netplan",
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{netplan_log}"\nexit 0\n',
+        )
+        _write_exe(
+            bin_dir / "systemctl",
+            f'#!/usr/bin/env bash\n'
+            f'printf "%s\\n" "$*" >> "{systemctl_log}"\n'
+            f'if [[ "${{1:-}}" == "is-active" ]]; then exit 3; fi\n'
+            f'exit 0\n',
+        )
+
+        bsp_src = (REPO_ROOT / "src" / "lib" / "bsp.sh").read_text(encoding="utf-8")
+        bsp_patched = (
+            bsp_src.replace("/etc/netplan", str(fake_root / "etc" / "netplan"))
+            .replace("/etc/systemd/network", str(fake_root / "etc" / "systemd" / "network"))
+            .replace("/etc/openwrt_release", str(fake_root / "etc" / "openwrt_release"))
+        )
+        bsp_file = tmp_path / "bsp_patched.sh"
+        bsp_file.write_text(bsp_patched, encoding="utf-8")
+
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{bsp_file}"
+rvdk_bsp_persist_wired_nic "spacemit-k3" end0 eth0
+"""
+        proc = _run_bash(script, env=env)
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        np_out = fake_root / "etc" / "netplan" / "01-spacemit-k3-end0.yaml"
+        assert np_out.is_file()
+        np_text = np_out.read_text(encoding="utf-8")
+        assert "renderer: networkd" in np_text
+        assert "dhcp4: true" in np_text
+        assert netplan_log.read_text(encoding="utf-8").splitlines() == ["generate"]
+        assert "enable systemd-networkd.service" in systemctl_log.read_text(encoding="utf-8")
