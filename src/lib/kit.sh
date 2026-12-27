@@ -433,7 +433,7 @@ rvdk_kit_resolve() {
     local primary_nic
     primary_nic="$(rvdk_detect_primary_nic)"
     local cpu_harts
-    cpu_harts="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+    cpu_harts="$(nproc --all 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
 
     RVDK_KIT_SCHEMA="$RVDK_KIT_SCHEMA_VERSION"
     RVDK_DT_MODEL="$dt_model"

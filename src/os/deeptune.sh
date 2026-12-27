@@ -680,10 +680,22 @@ fi
 
 # Dynamic Primary NIC SSH-safe NetworkManager removal guard
 # Note: `networkctl list` prints `IDX LINK TYPE OPERATIONAL SETUP` (5 cols; SETUP="configured" is $5, or $4 on older systemd).
+# Ubuntu 26.04's dracut initramfs leaves a transient `/run/systemd/network/zzzz-dracut-default.network`
+# and starts `systemd-networkd` transiently even while `systemd-networkd.service` is `disabled`
+# and Netplan still declares `renderer: NetworkManager`. Never purge NetworkManager unless
+# `systemd-networkd` is persistently enabled, owns a non-dracut network file, and no Netplan
+# file relies on `renderer: NetworkManager`.
 NM_SAFE_TO_PURGE="false"
-if [[ -n "$PRIMARY_NIC" && "$PRIMARY_IS_WIFI" == "false" ]] && systemctl is-active --quiet systemd-networkd.service 2>/dev/null; then
-    if command -v networkctl >/dev/null 2>&1 && networkctl list 2>/dev/null | awk -v nic="$PRIMARY_NIC" '$2 == nic && ($4 == "configured" || $5 == "configured") {found=1} END {exit !found}'; then
-        NM_SAFE_TO_PURGE="true"
+if [[ -n "$PRIMARY_NIC" && "$PRIMARY_IS_WIFI" == "false" ]] \
+   && systemctl is-active --quiet systemd-networkd.service 2>/dev/null \
+   && systemctl is-enabled --quiet systemd-networkd.service 2>/dev/null \
+   && ! grep -rqE '^[[:space:]]*renderer:[[:space:]]*NetworkManager([[:space:]]|$)' /etc/netplan /usr/lib/netplan /lib/netplan 2>/dev/null; then
+    if command -v networkctl >/dev/null 2>&1 \
+       && networkctl list 2>/dev/null | awk -v nic="$PRIMARY_NIC" '$2 == nic && ($4 == "configured" || $5 == "configured") {found=1} END {exit !found}'; then
+        _nm_guard_netfile="$(networkctl status "$PRIMARY_NIC" 2>/dev/null | awk -F': ' '/Network File:/ {print $2; exit}' || true)"
+        if [[ -n "$_nm_guard_netfile" && "$_nm_guard_netfile" != *dracut* ]]; then
+            NM_SAFE_TO_PURGE="true"
+        fi
     fi
 fi
 
