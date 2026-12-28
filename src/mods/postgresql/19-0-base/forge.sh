@@ -464,7 +464,21 @@ PY
 
     case "${target_slug}:${bundle_name}" in
         # Standalone embedded fallback for verified rvdk-v2 release digests:
-        # <target_slug>:<bundle_name>) printf '%s\n' '<64-char lowercase hex>' ;;
+        sifive-p550:postgresql19-0-base-sifive-p550.tar.zst)
+            printf '16990a15c09966c4ba41813d30f04945b675d72af9123ba5b368725586c4b205\n'
+            ;;
+        spacemit-k1:postgresql19-0-base-spacemit-k1.tar.zst)
+            printf 'e90bffad460ac72780f0c352e9cb37bcabb37d7493f4b6bcc72f1b4f6337b383\n'
+            ;;
+        spacemit-k3:postgresql19-0-base-spacemit-k3.tar.zst)
+            printf '37cf1a917a9f1d1b27cabed4c6f62d1ecfbf4494a37eac855d20dde69317beaf\n'
+            ;;
+        starfive-jh7110:postgresql19-0-base-starfive-jh7110.tar.zst)
+            printf '2258756465fdeee040370919ab5ff88b12df5d348a5d065ce0f32000bdaa73e7\n'
+            ;;
+        ultrarisc-dp1000:postgresql19-0-base-ultrarisc-dp1000.tar.zst)
+            printf '5deba8976bbeed742f701b7f9c11639f9fa01e42c89a59b8ab694d6477066fd9\n'
+            ;;
         *)
             printf ''
             ;;
@@ -839,6 +853,18 @@ else
         if [[ "$FORCE_BUILD" == "false" ]]; then
             rvdk_prog 50 "PG 19.0: indexing local PGDG repository..."
             update_local_repo
+            # Verify prebuilt bundle shared-library ABI is satisfiable on this OS
+            # (e.g. Debian/RockOS vs Ubuntu 24.04 libicu/libldap SONAME boundaries).
+            _sim_out=""
+            if ! _sim_out="$(apt-get install -s --no-install-recommends "postgresql-${PG_VERSION}" "postgresql-client-${PG_VERSION}" 2>&1)"; then
+                if [[ "${PREBUILT_ONLY:-false}" == "true" ]]; then
+                    log_fatal "Prebuilt PostgreSQL ${PG_VERSION} bundle (${TARGET_SLUG}) has unmet host OS dependencies under --prebuilt-only:\n${_sim_out}"
+                fi
+                log_warn "Prebuilt PostgreSQL ${PG_VERSION} bundle (${TARGET_SLUG}) is ABI-incompatible with host OS (${RVDK_OS_ID:-linux}); purging incompatible .debs and falling back to verified PGDG source compilation..."
+                _pg_purge_local_repo_cache "$LOCAL_REPO_DIR"
+                rm -f "$LOCAL_LIST"
+                FORCE_BUILD="true"
+            fi
         fi
     fi
 
@@ -916,10 +942,10 @@ else
             rm -rf "${BUILD_DIR:?}"/*
             mkdir -p "${BUILD_DIR}/home" "${BUILD_DIR}/work"
             chown -R "${BUILD_USER}:${BUILD_GRP}" "$BUILD_DIR"
-            apt-get build-dep "${APT_FLAGS[@]}" postgresql-common
+            apt-get build-dep --only-source "${APT_FLAGS[@]}" postgresql-common
             # shellcheck disable=SC2016
             _pg_run_build \
-                bash -Eeuo pipefail -c 'cd "$1/work" && apt-get source --compile postgresql-common' _ "$BUILD_DIR"
+                bash -Eeuo pipefail -c 'cd "$1/work" && apt-get source --only-source --compile postgresql-common' _ "$BUILD_DIR"
             _pg_stage_built_debs "${BUILD_DIR}/work" "$LOCAL_REPO_DIR"
             _pg_write_debs_manifest "$LOCAL_REPO_DIR"
             update_local_repo
@@ -930,10 +956,10 @@ else
         rm -rf "${BUILD_DIR:?}"/*
         mkdir -p "${BUILD_DIR}/home" "${BUILD_DIR}/work"
         chown -R "${BUILD_USER}:${BUILD_GRP}" "$BUILD_DIR"
-        apt-get build-dep "${APT_FLAGS[@]}" "postgresql-${PG_VERSION}"
+        apt-get build-dep --only-source "${APT_FLAGS[@]}" "postgresql-${PG_VERSION}"
         # shellcheck disable=SC2016
         _pg_run_build \
-            bash -Eeuo pipefail -c 'cd "$1/work" && apt-get source --compile "postgresql-$2"' _ "$BUILD_DIR" "$PG_VERSION"
+            bash -Eeuo pipefail -c 'cd "$1/work" && apt-get source --only-source --compile "postgresql-$2"' _ "$BUILD_DIR" "$PG_VERSION"
         _pg_stage_built_debs "${BUILD_DIR}/work" "$LOCAL_REPO_DIR"
         rm -f "${LOCAL_REPO_DIR}"/*-dbgsym_*.deb
         [[ "$KEEP_BUILD_DIR" != "true" ]] && rm -rf "$BUILD_DIR"

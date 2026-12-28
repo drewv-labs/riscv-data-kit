@@ -42,7 +42,33 @@
           "release_tag": "rvdk-v2"
         }
       },
-      "19.0": {}
+      "19.0": {
+        "sifive-p550": {
+          "bundle": "postgresql19-0-base-sifive-p550.tar.zst",
+          "sha256": "16990a15c09966c4ba41813d30f04945b675d72af9123ba5b368725586c4b205",
+          "release_tag": "rvdk-v2"
+        },
+        "spacemit-k1": {
+          "bundle": "postgresql19-0-base-spacemit-k1.tar.zst",
+          "sha256": "e90bffad460ac72780f0c352e9cb37bcabb37d7493f4b6bcc72f1b4f6337b383",
+          "release_tag": "rvdk-v2"
+        },
+        "spacemit-k3": {
+          "bundle": "postgresql19-0-base-spacemit-k3.tar.zst",
+          "sha256": "37cf1a917a9f1d1b27cabed4c6f62d1ecfbf4494a37eac855d20dde69317beaf",
+          "release_tag": "rvdk-v2"
+        },
+        "starfive-jh7110": {
+          "bundle": "postgresql19-0-base-starfive-jh7110.tar.zst",
+          "sha256": "2258756465fdeee040370919ab5ff88b12df5d348a5d065ce0f32000bdaa73e7",
+          "release_tag": "rvdk-v2"
+        },
+        "ultrarisc-dp1000": {
+          "bundle": "postgresql19-0-base-ultrarisc-dp1000.tar.zst",
+          "sha256": "5deba8976bbeed742f701b7f9c11639f9fa01e42c89a59b8ab694d6477066fd9",
+          "release_tag": "rvdk-v2"
+        }
+      }
     },
     "ntfy": {
       "2.38.1": {}

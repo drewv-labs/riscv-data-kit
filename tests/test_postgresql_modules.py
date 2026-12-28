@@ -327,6 +327,11 @@ _pg_pinned_bundle_sha256 "starfive-jh7110" "wrong-bundle.tar.zst" "{cat}"
             (PG187_FORGE, "18.7", "spacemit-k3"),
             (PG187_FORGE, "18.7", "starfive-jh7110"),
             (PG187_FORGE, "18.7", "ultrarisc-dp1000"),
+            (PG190_FORGE, "19.0", "sifive-p550"),
+            (PG190_FORGE, "19.0", "spacemit-k1"),
+            (PG190_FORGE, "19.0", "spacemit-k3"),
+            (PG190_FORGE, "19.0", "starfive-jh7110"),
+            (PG190_FORGE, "19.0", "ultrarisc-dp1000"),
         ]
         for forge_path, ver, slug in expected:
             entry = doc["bundles"]["postgresql"][ver][slug]
@@ -502,4 +507,12 @@ _pg_run_build env
     def test_pgdg_codename_preserves_ubuntu_2604_resolute(self, forge_path: Path) -> None:
         text = forge_path.read_text(encoding="utf-8")
         assert "resolute|noble|jammy|plucky|questing) ;;" in text
+
+    def test_pg19_force_build_uses_only_source_and_abi_fallback(self) -> None:
+        text = PG190_FORGE.read_text(encoding="utf-8")
+        assert 'apt-get build-dep --only-source "${APT_FLAGS[@]}" postgresql-common' in text
+        assert 'apt-get source --only-source --compile postgresql-common' in text
+        assert 'apt-get build-dep --only-source "${APT_FLAGS[@]}" "postgresql-${PG_VERSION}"' in text
+        assert 'apt-get source --only-source --compile "postgresql-$2"' in text
+        assert 'apt-get install -s --no-install-recommends "postgresql-${PG_VERSION}" "postgresql-client-${PG_VERSION}"' in text
 
