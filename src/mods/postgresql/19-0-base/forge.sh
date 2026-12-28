@@ -870,8 +870,8 @@ else
 
         CODENAME="$(lsb_release -cs 2>/dev/null || awk -F= '/^VERSION_CODENAME=/ {gsub(/["'\'']/, "", $2); print $2; exit}' /etc/os-release 2>/dev/null || echo sid)"
         case "$CODENAME" in
-            noble|jammy|plucky|questing) ;;
-            jupiter|mantic|*bianbu*)     CODENAME="noble" ;;
+            resolute|noble|jammy|plucky|questing) ;;
+            jupiter|mantic|*bianbu*)              CODENAME="noble" ;;
             forky|trixie|bookworm|sid|n/a|"") CODENAME="sid" ;;
             *)
                 if [[ "${RVDK_OS_ID:-}" == "ubuntu" || "${RVDK_OS_ID:-}" == "bianbu" ]]; then

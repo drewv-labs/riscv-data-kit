@@ -491,6 +491,7 @@ rvdk_kit_compiler_profile() {
         eswin/eic7700x)
             RVDK_TARGET_SLUG="sifive-p550"
             RVDK_CPU_MTUNE="sifive-p550"
+            RVDK_MTUNE_FALLBACK=""
             RVDK_MARCH_CANDIDATES="rv64gc_zba_zbb rv64gc"
             RVDK_MABI="lp64d"
             RVDK_GORISCV64_CANDIDATES="rva20u64"
@@ -498,6 +499,7 @@ rvdk_kit_compiler_profile() {
         starfive/jh7110)
             RVDK_TARGET_SLUG="starfive-jh7110"
             RVDK_CPU_MTUNE="sifive-u74"
+            RVDK_MTUNE_FALLBACK=""
             RVDK_MARCH_CANDIDATES="rv64gc_zba_zbb rv64gc"
             RVDK_MABI="lp64d"
             RVDK_GORISCV64_CANDIDATES="rva20u64"
@@ -505,6 +507,7 @@ rvdk_kit_compiler_profile() {
         sifive/fu740)
             RVDK_TARGET_SLUG="sifive-fu740"
             RVDK_CPU_MTUNE="sifive-u74"
+            RVDK_MTUNE_FALLBACK=""
             RVDK_MARCH_CANDIDATES="rv64gc"
             RVDK_MABI="lp64d"
             RVDK_GORISCV64_CANDIDATES="rva20u64"
@@ -512,6 +515,7 @@ rvdk_kit_compiler_profile() {
         spacemit/k1)
             RVDK_TARGET_SLUG="spacemit-k1"
             RVDK_CPU_MTUNE="spacemit-x60"
+            RVDK_MTUNE_FALLBACK=""
             RVDK_MARCH_CANDIDATES="rv64gcv_zba_zbb_zbc_zbs rv64gc_zba_zbb rv64gc"
             RVDK_MABI="lp64d"
             RVDK_GORISCV64_CANDIDATES="rva22u64 rva20u64"
@@ -519,13 +523,15 @@ rvdk_kit_compiler_profile() {
         spacemit/k3)
             RVDK_TARGET_SLUG="spacemit-k3"
             RVDK_CPU_MTUNE="spacemit-x100"
-            RVDK_MARCH_CANDIDATES="rva23u64 rv64gcv_zba_zbb_zbc_zbs rv64gc_zba_zbb rv64gc"
+            RVDK_MTUNE_FALLBACK="generic-ooo"
+            RVDK_MARCH_CANDIDATES="rva23u64 rv64gcv_zicond_zcb_zfa_zfhmin_zba_zbb_zbc_zbs_zkt_zvbb_zvfhmin_zvkt_zicbom_zicbop_zicboz_zihintntl_zihintpause_zimop_zcmop_zawrs rv64gcv_zba_zbb_zbc_zbs rv64gc_zba_zbb rv64gc"
             RVDK_MABI="lp64d"
             RVDK_GORISCV64_CANDIDATES="rva23u64 rva22u64 rva20u64"
             ;;
         ultrarisc/dp1000)
             RVDK_TARGET_SLUG="ultrarisc-dp1000"
             RVDK_CPU_MTUNE="generic-ooo"
+            RVDK_MTUNE_FALLBACK=""
             RVDK_MARCH_CANDIDATES="rva22u64 rv64gc_zba_zbb_zbs rv64gc_zba_zbb rv64gc"
             RVDK_MABI="lp64d"
             RVDK_GORISCV64_CANDIDATES="rva22u64 rva20u64"
@@ -533,18 +539,21 @@ rvdk_kit_compiler_profile() {
         tenstorrent/atlantis|tenstorrent/blackhole)
             RVDK_TARGET_SLUG="${soc//\//-}"
             RVDK_CPU_MTUNE="tt-ascalon-d8"
-            RVDK_MARCH_CANDIDATES="rva23u64 rv64gcv_zba_zbb_zbc_zbs rv64gc_zba_zbb rv64gc"
+            RVDK_MTUNE_FALLBACK="generic-ooo"
+            RVDK_MARCH_CANDIDATES="rva23u64 rv64gcv_zicond_zcb_zfa_zfhmin_zba_zbb_zbc_zbs_zkt_zvbb_zvfhmin_zvkt_zicbom_zicbop_zicboz_zihintntl_zihintpause_zimop_zcmop_zawrs rv64gcv_zba_zbb_zbc_zbs rv64gc_zba_zbb rv64gc"
             RVDK_MABI="lp64d"
             RVDK_GORISCV64_CANDIDATES="rva23u64 rva22u64 rva20u64"
             ;;
         espressif/esp32p4)
             RVDK_TARGET_SLUG="espressif-esp32p4"
             RVDK_CPU_MTUNE=""
+            RVDK_MTUNE_FALLBACK=""
             RVDK_MARCH_CANDIDATES="rv32imafc_zicsr_zifencei_xespv2p1 rv32imafc_zicsr_zifencei rv32imafc"
             RVDK_MABI="ilp32f"
             RVDK_GORISCV64_CANDIDATES=""
             ;;
         *)
+            RVDK_MTUNE_FALLBACK=""
             case "$host_arch" in
                 riscv64)
                     RVDK_TARGET_SLUG="riscv64-generic"
@@ -574,7 +583,7 @@ rvdk_kit_compiler_profile() {
             ;;
     esac
 
-    export RVDK_TARGET_SLUG RVDK_CPU_MTUNE RVDK_MARCH_CANDIDATES RVDK_MABI RVDK_GORISCV64_CANDIDATES
+    export RVDK_TARGET_SLUG RVDK_CPU_MTUNE RVDK_MTUNE_FALLBACK RVDK_MARCH_CANDIDATES RVDK_MABI RVDK_GORISCV64_CANDIDATES
     return 0
 }
 
@@ -612,6 +621,8 @@ rvdk_kit_probe_cflags() {
                     RVDK_OPT_CFLAGS="${RVDK_OPT_CFLAGS} -mcpu=${RVDK_CPU_MTUNE} -mtune=${RVDK_CPU_MTUNE}"
                 elif "$cc_bin" -march="${RVDK_SELECTED_MARCH}" -mtune="${RVDK_CPU_MTUNE}" -E -x c /dev/null >/dev/null 2>&1; then
                     RVDK_OPT_CFLAGS="${RVDK_OPT_CFLAGS} -mtune=${RVDK_CPU_MTUNE}"
+                elif [[ -n "${RVDK_MTUNE_FALLBACK:-}" ]] && "$cc_bin" -march="${RVDK_SELECTED_MARCH}" -mtune="${RVDK_MTUNE_FALLBACK}" -E -x c /dev/null >/dev/null 2>&1; then
+                    RVDK_OPT_CFLAGS="${RVDK_OPT_CFLAGS} -mtune=${RVDK_MTUNE_FALLBACK}"
                 fi
             fi
         fi

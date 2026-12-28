@@ -1108,6 +1108,45 @@ printf 'AMD64=%s|%s\\n' "$RVDK_TARGET_SLUG" "$RVDK_MABI"
             "AMD64=linux-amd64|",
         ]
 
+    def test_kit_probe_cflags_spacemit_k3_rva23_and_generic_ooo_fallback(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "bin"
+        k3_expanded = (
+            "rv64gcv_zicond_zcb_zfa_zfhmin_zba_zbb_zbc_zbs_zkt_zvbb_zvfhmin_zvkt_"
+            "zicbom_zicbop_zicboz_zihintntl_zihintpause_zimop_zcmop_zawrs"
+        )
+        fake_gcc15 = _write_exe(
+            bin_dir / "fake-gcc15",
+            f"""#!/usr/bin/env bash
+if [[ "$*" == *"-march=rva23u64"* ]]; then
+    exit 1
+fi
+if [[ "$*" == *"spacemit-x100"* ]]; then
+    exit 1
+fi
+if [[ "$*" == *"-march={k3_expanded}"* ]]; then
+    exit 0
+fi
+exit 1
+""",
+        )
+        script = f"""
+set -Eeuo pipefail
+source "{REPO_ROOT}/src/lib/common.sh"
+source "{REPO_ROOT}/src/lib/kit.sh"
+rvdk_kit_compiler_profile "spacemit/k3" "riscv64"
+rvdk_kit_probe_cflags "{fake_gcc15}"
+printf 'SLUG=%s\\nMTUNE=%s\\nMARCH=%s\\nCFLAGS=%s\\n' \\
+    "$RVDK_TARGET_SLUG" "$RVDK_CPU_MTUNE" "$RVDK_SELECTED_MARCH" "$RVDK_OPT_CFLAGS"
+"""
+        proc = _run_bash(script)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.splitlines() == [
+            "SLUG=spacemit-k3",
+            "MTUNE=spacemit-x100",
+            f"MARCH={k3_expanded}",
+            f"CFLAGS=-O3 -pipe -march={k3_expanded} -mabi=lp64d -mtune=generic-ooo",
+        ]
+
     def test_kit_env_cache_persists_and_loads_arch_mmu(self, tmp_path: Path) -> None:
         cache_file = tmp_path / "kit.env"
         script = f"""

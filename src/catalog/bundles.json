@@ -26,6 +26,11 @@
           "sha256": "21cce21eea981b6be7adf61776923a62994a2393516968f4dcadc401522fb62d",
           "release_tag": "rvdk-v2"
         },
+        "spacemit-k3": {
+          "bundle": "postgresql18-7-io_uring-spacemit-k3.tar.zst",
+          "sha256": "3d0853f378c85bfbf6516da5bf54df68481b56b6c9a542b82819b863a17cbe7e",
+          "release_tag": "rvdk-v2"
+        },
         "starfive-jh7110": {
           "bundle": "postgresql18-7-io_uring-starfive-jh7110.tar.zst",
           "sha256": "4cb1989dadae3a5c4ffd18601dfc00d8d255f3c6874ed916275c24d05891f4e9",
@@ -61,6 +66,15 @@
         "ultrarisc-dp1000-6.6.141-ur-dp1000-rvck": {
           "bundle": "blackhole-2.13.0-ultrarisc-dp1000-6.6.141-ur-dp1000-rvck.tar.zst",
           "sha256": "870f39b52fb9f6726106e107fbd49c50f815cd0902a5bba0dd1dfd09f53798f8",
+          "release_tag": "rvdk-v2"
+        }
+      }
+    },
+    "tt-toplike": {
+      "0.19.0": {
+        "ultrarisc-dp1000": {
+          "bundle": "tt-toplike-0.19.0-ultrarisc-dp1000.tar.zst",
+          "sha256": "199d8541aeb9b40a282b9408d3ad39a951b3c99b2104d65a28296a031b981e37",
           "release_tag": "rvdk-v2"
         }
       }

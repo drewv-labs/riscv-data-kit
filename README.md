@@ -60,6 +60,7 @@ Self-contained, opt-in modules (`riscv64` + MMU required for PostgreSQL, NVMe/RA
 * NFSv4 (explicit `--allow-cidr` / `--auto-subnet`, `root_squash` default, auto kernel `nfsd` -> userspace `nfs-ganesha`)
 * `riscv64` Tailscale mesh VPN
 * Hailo NPU runtime (`mods/hailo`: `hailo_pci` / `hailo1x_pci` kernel driver, SHA-256 verified firmware, `libhailort`, and `hailortcli` via kernel-matched prebuilt `.tar.zst` bundles or `--force-build` native source compilation)
+* Tenstorrent Blackhole runtime (`mods/blackhole`: `tenstorrent.ko` KMD driver, udev rules, and offline `tt-smi` wheelhouse) & `tt-toplike` telemetry TUI (`mods/tt-toplike`: SHA-256 verified prebuilt `.tar.zst` binary bundles via pinned catalog or `--force-build` native Rust compilation)
 <br>
 
 ## Supported Silicon Matrix
@@ -152,6 +153,8 @@ sudo rvdk mods/ntfy --port 2586 --allow-remote-sha256   # Or --bundle-sha256 <he
 sudo rvdk mods/nfs-vault --allow-cidr 192.168.1.0/24
 sudo rvdk mods/tailscale --up --ssh
 sudo rvdk mods/hailo --if-present                        # Or --force-build for native kernel + HailoRT compile
+sudo rvdk mods/blackhole --if-present                    # Tenstorrent Blackhole KMD driver + offline tt-smi
+sudo rvdk mods/tt-toplike                                # Tenstorrent tt-toplike telemetry TUI (or --force-build)
 ```
 
 You can also invoke any module directly inside an external CI/CD script without installing the full CLI:

@@ -487,6 +487,9 @@ PY
         spacemit-k1:postgresql18-7-io_uring-spacemit-k1.tar.zst)
             printf '21cce21eea981b6be7adf61776923a62994a2393516968f4dcadc401522fb62d\n'
             ;;
+        spacemit-k3:postgresql18-7-io_uring-spacemit-k3.tar.zst)
+            printf '3d0853f378c85bfbf6516da5bf54df68481b56b6c9a542b82819b863a17cbe7e\n'
+            ;;
         starfive-jh7110:postgresql18-7-io_uring-starfive-jh7110.tar.zst)
             printf '4cb1989dadae3a5c4ffd18601dfc00d8d255f3c6874ed916275c24d05891f4e9\n'
             ;;
@@ -910,8 +913,8 @@ else
 
         CODENAME="$(lsb_release -cs 2>/dev/null || awk -F= '/^VERSION_CODENAME=/ {gsub(/["'\'']/, "", $2); print $2; exit}' /etc/os-release 2>/dev/null || echo sid)"
         case "$CODENAME" in
-            noble|jammy|plucky|questing) ;;
-            jupiter|mantic|*bianbu*)     CODENAME="noble" ;;
+            resolute|noble|jammy|plucky|questing) ;;
+            jupiter|mantic|*bianbu*)              CODENAME="noble" ;;
             forky|trixie|bookworm|sid|n/a|"") CODENAME="sid" ;;
             *)
                 if [[ "${RVDK_OS_ID:-}" == "ubuntu" || "${RVDK_OS_ID:-}" == "bianbu" ]]; then

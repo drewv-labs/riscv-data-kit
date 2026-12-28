@@ -324,6 +324,7 @@ _pg_pinned_bundle_sha256 "starfive-jh7110" "wrong-bundle.tar.zst" "{cat}"
             (REPO_ROOT / "src" / "mods" / "postgresql" / "18-6-io_uring" / "forge.sh", "18.6", "starfive-jh7110"),
             (PG187_FORGE, "18.7", "sifive-p550"),
             (PG187_FORGE, "18.7", "spacemit-k1"),
+            (PG187_FORGE, "18.7", "spacemit-k3"),
             (PG187_FORGE, "18.7", "starfive-jh7110"),
             (PG187_FORGE, "18.7", "ultrarisc-dp1000"),
         ]
@@ -496,4 +497,9 @@ _pg_run_build env
         text = forge_path.read_text(encoding="utf-8")
         assert "apt-get update -q" not in text
         assert 'RVDK_NO_APT_UPDATE="0"\n            rvdk_apt_update' in text
+
+    @pytest.mark.parametrize("forge_path", [PG186_FORGE, PG187_FORGE, PG190_FORGE])
+    def test_pgdg_codename_preserves_ubuntu_2604_resolute(self, forge_path: Path) -> None:
+        text = forge_path.read_text(encoding="utf-8")
+        assert "resolute|noble|jammy|plucky|questing) ;;" in text
 
