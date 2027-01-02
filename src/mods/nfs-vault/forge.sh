@@ -62,6 +62,27 @@ if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
             [[ -n "$_own" ]] && chown "$_own" "$_tmp"
             mv -f "$_tmp" "$_dst"
         }
+        rvdk_unmask_units() {
+            command -v systemctl >/dev/null 2>&1 || return 0
+            local _u _state _unmasked=0
+            for _u in "$@"; do
+                [[ -n "$_u" ]] || continue
+                _state="$(systemctl is-enabled "$_u" 2>/dev/null || true)"
+                if [[ "$_state" == "masked" ]] \
+                    || { [[ -L "/etc/systemd/system/${_u}" ]] && [[ "$(readlink "/etc/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u}"
+                    _unmasked=1
+                elif [[ "$_state" == "masked-runtime" ]] \
+                    || { [[ -L "/run/systemd/system/${_u}" ]] && [[ "$(readlink "/run/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask --runtime "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u} (runtime)"
+                    _unmasked=1
+                fi
+            done
+            (( _unmasked > 0 )) && systemctl daemon-reload >/dev/null 2>&1 || true
+            return 0
+        }
     fi
 fi
 if [[ -z "${_RVDK_APT_SH_LOADED:-}" ]]; then
@@ -103,6 +124,7 @@ Options:
                                NFSv4 server implementation (default: auto)
   --workers <N>                NFS-Ganesha worker thread count (default: 4x CPU clamped [16..64])
   --dangerous-no-root-squash   Disable root_squash (NOT recommended; grants remote UID 0 root access)
+  --disable                    Stop & disable NFSv4 server services (nfs-ganesha & nfs-kernel-server)
   --no-apt-update              Skip redundant apt-get update calls
   --noprogbar                  Disable persistent bottom progress bar
   -h, --help                   Show this help message and exit
@@ -134,6 +156,7 @@ NFS_WORKERS_OVERRIDE="${NFS_WORKERS:-}"
 WITH_RAID="${WITH_RAID:-false}"
 RAID_ARRAYS_JSON="${RAID_ARRAYS_JSON:-[]}"
 REQUESTED_BACKEND="${PRESET_BACKEND:-${NFS_BACKEND:-auto}}"
+MODE_DISABLE="false"
 
 _require_arg() {
     [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."
@@ -152,12 +175,36 @@ while [[ $# -gt 0 ]]; do
         --auto|--nfs-auto)                   REQUESTED_BACKEND="auto"; shift ;;
         --ganesha|--nfs-ganesha|--userspace) REQUESTED_BACKEND="ganesha"; shift ;;
         --kernel|--nfs-kernel|--nfs-kernal)  REQUESTED_BACKEND="kernel"; shift ;;
+        --disable)                           MODE_DISABLE="true"; shift ;;
         --no-apt-update|--skip-apt-update)   export RVDK_NO_APT_UPDATE="1"; shift ;;
         --noprogbar|--no-progbar)            export RVDK_NO_PROGBAR="1"; shift ;;
         -h|--help)                           usage; exit 0 ;;
         *)                                   log_fatal "Unknown argument: $1 (try --help)" ;;
     esac
 done
+
+_nfs_disable_services() {
+    local changed="false"
+    if command -v systemctl >/dev/null 2>&1; then
+        local _u
+        for _u in nfs-ganesha.service nfs-kernel-server.service nfs-server.service; do
+            if systemctl is-active --quiet "$_u" 2>/dev/null || systemctl is-enabled --quiet "$_u" 2>/dev/null; then
+                systemctl disable --now "$_u" >/dev/null 2>&1 || true
+                changed="true"
+            fi
+        done
+    fi
+    if [[ "$changed" == "true" ]]; then
+        log_ok "Stopped & disabled NFSv4 server services"
+    else
+        log_skip "NFSv4 server services already stopped and disabled"
+    fi
+}
+
+if [[ "$MODE_DISABLE" == "true" ]]; then
+    _nfs_disable_services
+    exit 0
+fi
 
 DATA_MOUNT="$(rvdk_resolve_data_mount "$EXPLICIT_DATA_MOUNT")"
 DEDICATED_NFS_MOUNT="$(rvdk_normalize_mount_path "$DEDICATED_NFS_MOUNT")"
@@ -346,6 +393,7 @@ if [[ "$NFS_MODE" == "kernel" ]]; then
         mount -t nfsd nfsd /proc/fs/nfsd 2>/dev/null || true
     fi
     if [[ "$EXPORTS_CHANGED" == "true" || "$QOS_CHANGED" == "true" ]] || ! systemctl is-active --quiet nfs-server.service; then
+        rvdk_unmask_units nfs-server.service nfs-kernel-server.service
         systemctl enable --now nfs-kernel-server
         [[ "$QOS_CHANGED" == "true" ]] && systemctl restart nfs-server.service 2>/dev/null || true
         exportfs -ra
@@ -426,6 +474,7 @@ EOF
     fi
 
     systemctl stop rpc-statd.service 2>/dev/null || true
+    rvdk_unmask_units nfs-ganesha.service
     systemctl enable nfs-ganesha.service >/dev/null 2>&1 || true
 
     if [[ "$GANESHA_CHANGED" == "true" || "$QOS_CHANGED" == "true" ]] || ! systemctl is-active --quiet nfs-ganesha.service; then

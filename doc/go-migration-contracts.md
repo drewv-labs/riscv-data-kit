@@ -133,7 +133,8 @@ Validated by `src/tools/rvdk_ci.py:check_bundle_catalog`:
   - `sudo -E` is forbidden repo-wide (`src/tools/rvdk_ci.py:check_sudo_dash_e`).
   - Execution-path and trust-root steering variables (`RVDK_ENGINE_DIR`, `RVDK_BASE_URL`, `RVDK_REPO_URL`, `RVDK_BOARDS_DIR`, `RVDK_ENV_FILE`, `RVDK_SYSTEMD_UNIT_DIR`, `RVDK_RELEASE_BASE`, `RVDK_MIRROR_URL`, `RVDK_STATE_DIR`, `RVDK_BACKUP_ROOT`, `RVDK_KIT_CACHE_FILE`, `RVDK_P550_PLAT_DRV_BASE`, `RVDK_PROGBAR_LIB`, `RVDK_APT_LIB`, `XDG_CACHE_HOME`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, `PATH`) must NEVER be preserved across privilege escalation (`src/tools/rvdk_ci.py:check_sudo_preserve_allowlists`).
   - Any future Go CLI invoking `sudo` must preserve the exact same non-privileged operational/UI subset.
-- **Canonical Mirror Normalization (`src/lib/common.sh:RVDK_CN_MIRROR_HOSTS_RE`):**
-  - Shared single source of truth via `rvdk_cn_mirror_hosts_regex()` consumed by `src/lib/apt.sh`, `install-cli.sh`, and `src/os/bootstrap-openwrt.sh`.
+- **Dynamic Fastest-Mirror Probing & Normalization (`src/lib/common.sh` + `src/lib/apt.sh`):**
+  - Shared single source of truth via `rvdk_cn_mirror_hosts_regex()`, `rvdk_mirror_candidates_for()`, `rvdk_known_mirror_bases_regex()`, and `rvdk_probe_fastest_mirror()` consumed by `src/lib/apt.sh`, `install-cli.sh`, `bootstrap.sh` (`rvdk mirrors`), `src/bsp/starfive/jh7110/bootstrap-debian.sh`, and `src/os/bootstrap-openwrt.sh`.
+  - First-run winners are persisted atomically in `/etc/rvdk/mirrors.env` (`RVDK_MIRRORS_ENV` is forbidden across `sudo` boundaries) so Pass-2 runs execute zero network probes.
 - **Storage Guard Invariants (`src/lib/storage_guard.sh`):**
   - Live OS/swap/LVM wipe-protection guards and explicit `--force-wipe` + `--yes`/TTY confirmation gates are mandatory across all block-mutating workflows.

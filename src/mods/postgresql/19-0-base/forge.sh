@@ -86,6 +86,27 @@ if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
                 log_fatal "Neither sha256sum nor shasum is installed for cryptographic verification."
             fi
         }
+        rvdk_unmask_units() {
+            command -v systemctl >/dev/null 2>&1 || return 0
+            local _u _state _unmasked=0
+            for _u in "$@"; do
+                [[ -n "$_u" ]] || continue
+                _state="$(systemctl is-enabled "$_u" 2>/dev/null || true)"
+                if [[ "$_state" == "masked" ]] \
+                    || { [[ -L "/etc/systemd/system/${_u}" ]] && [[ "$(readlink "/etc/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u}"
+                    _unmasked=1
+                elif [[ "$_state" == "masked-runtime" ]] \
+                    || { [[ -L "/run/systemd/system/${_u}" ]] && [[ "$(readlink "/run/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask --runtime "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u} (runtime)"
+                    _unmasked=1
+                fi
+            done
+            (( _unmasked > 0 )) && systemctl daemon-reload >/dev/null 2>&1 || true
+            return 0
+        }
     fi
 fi
 if [[ -z "${_RVDK_KIT_SH_LOADED:-}" ]]; then
@@ -140,6 +161,7 @@ Options:
   --allow-remote-sha256              Trust same-origin .sha256 sidecar when --bundle-sha256 is unset
   --soc <vendor/soc>                 Explicit SoC target override
   --board <vendor/board>             Explicit board target override
+  --disable                          Stop & disable PostgreSQL 19 cluster service
   --no-apt-update                    Skip redundant apt-get update calls
   --noprogbar                        Disable persistent bottom progress bar
   -h, --help                         Show this help message and exit
@@ -178,6 +200,7 @@ CLI_SOC=""
 CLI_BOARD=""
 EXPLICIT_DATA_MOUNT=""
 TABLESPACE_SPECS=()
+MODE_DISABLE="false"
 
 _require_arg() {
     [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."
@@ -212,6 +235,8 @@ while [[ $# -gt 0 ]]; do
             _require_arg "$1" "${2:-}"; CLI_SOC="$2"; shift 2 ;;
         --board)
             _require_arg "$1" "${2:-}"; CLI_BOARD="$2"; shift 2 ;;
+        --disable)
+            MODE_DISABLE="true"; shift ;;
         --no-apt-update|--skip-apt-update)
             export RVDK_NO_APT_UPDATE="1"; shift ;;
         --noprogbar|--no-progbar)
@@ -222,6 +247,24 @@ while [[ $# -gt 0 ]]; do
             log_fatal "Unknown argument: $1 (try --help)" ;;
     esac
 done
+
+if [[ "$MODE_DISABLE" == "true" ]]; then
+    _pg19_unit="postgresql@${PG_VERSION}-main.service"
+    _pg19_changed="false"
+    if command -v systemctl >/dev/null 2>&1; then
+        _pg19_st="$(systemctl is-enabled "$_pg19_unit" 2>/dev/null || true)"
+        if systemctl is-active --quiet "$_pg19_unit" 2>/dev/null || [[ "$_pg19_st" == "enabled" ]]; then
+            systemctl disable --now "$_pg19_unit" >/dev/null 2>&1 || systemctl stop "$_pg19_unit" >/dev/null 2>&1 || true
+            _pg19_changed="true"
+        fi
+    fi
+    if [[ "$_pg19_changed" == "true" ]]; then
+        log_ok "Stopped & disabled ${_pg19_unit}"
+    else
+        log_skip "${_pg19_unit} already stopped and disabled"
+    fi
+    exit 0
+fi
 
 if [[ "$FORCE_BUILD" == "true" && "$PREBUILT_ONLY" == "true" ]]; then
     log_fatal "Conflicting options: --force-build and --prebuilt-only cannot be used together."
@@ -1088,6 +1131,7 @@ if [[ -d /etc/needrestart ]] || dpkg-query -W -f='${Status}\n' needrestart 2>/de
 fi
 
 # 5. Zero-Disruption Cluster Activation (cluster-scoped; restart ONLY when required)
+rvdk_unmask_units postgresql.service "$PG_UNIT"
 systemctl enable postgresql >/dev/null 2>&1 || true
 
 if ! systemctl is-active --quiet "$PG_UNIT" 2>/dev/null; then

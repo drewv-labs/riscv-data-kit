@@ -66,6 +66,7 @@ while [[ $# -gt 0 ]]; do
             [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."
             shift 2 ;;
         --keep-mirrors)                    export RVDK_KEEP_VENDOR_MIRRORS="1"; shift ;;
+        --reprobe-mirrors)                 export RVDK_REPROBE_MIRRORS="1"; shift ;;
         --no-apt-update|--skip-apt-update) export RVDK_NO_APT_UPDATE="1"; shift ;;
         --noprogbar|--no-progbar)          export RVDK_NO_PROGBAR="1"; shift ;;
         -h|--help)                         usage; exit 0 ;;

@@ -107,7 +107,7 @@ while [[ $# -gt 0 ]]; do
             [[ -z "$STAGE_DIR" ]] && log_fatal "Option '--stage-dir=' requires a non-empty directory."
             shift
             ;;
-        --expose-kallsyms|--skip-upgrade|--full-upgrade|--with-vendor-repo|--keep-mirrors)
+        --expose-kallsyms|--skip-upgrade|--full-upgrade|--with-vendor-repo|--keep-mirrors|--reprobe-mirrors)
             shift
             ;;
         --debian-suite)

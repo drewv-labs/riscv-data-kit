@@ -6,10 +6,10 @@
 # Description:
 #   Idempotent Day-0 OS normalization across Debian, Ubuntu, and SpacemiT Bianbu
 #   RISC-V nodes:
-#     • Canonical US-first signed HTTPS APT mirror normalization (`deb.debian.org`,
-#       `security.debian.org`, `ports.ubuntu.com`, `apt.armbian.com`)
-#       plus vendor CN PyPI/npm/cargo/goproxy/DNS touch-plane hygiene
-#     • Monotonic cold-RTC clock recovery, US-first persistent NTP (`systemd-timesyncd`
+#     • First-run parallel fastest-mirror probing & signed HTTPS APT convergence
+#       (persisted in `/etc/rvdk/mirrors.env`, preserving `apt.armbian.com` &
+#       vendor repos) plus global anycast DNS & registry touch-plane hygiene
+#     • Monotonic cold-RTC clock recovery, GeoDNS persistent NTP (`systemd-timesyncd`
 #       / `chrony`), UTF-8 locale hygiene & non-interactive `sudo` availability
 #     • Strict RFC-1123 hostname convergence with atomic `/etc/hosts` rewrite
 #     • Non-interactive POSIX user provisioning (safe under `curl | sudo bash`),
@@ -138,6 +138,7 @@ if ! typeset -f rvdk_sudo_preserve >/dev/null 2>&1; then
             RVDK_PROGBAR_SESSION
             RVDK_PROG_BASE
             RVDK_PROG_SPAN
+            RVDK_REPROBE_MIRRORS
             RVDK_SECONDARY_NIC
             RVDK_SKIP_NET_GUARD
             RVDK_SOC
@@ -201,6 +202,7 @@ Options:
       --debloat-only          Execute headless target, snapd & GUI purge, then exit
       --keep-gui              Preserve graphical target, snapd & desktop packages
       --keep-mirrors          Preserve existing APT/NTP/registry mirror configs
+      --reprobe-mirrors       Force a fresh parallel fastest-mirror probe
       --skip-locale           Skip en_US.UTF-8 locale generation
       --skip-net-guard        Skip IPv4 IP-Options Prerouting Drop Guard (ip hdrlength > 20B) & MPTCP Lockdown
       --no-apt-update         Skip redundant apt-get update calls
@@ -252,6 +254,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --keep-mirrors)
             export RVDK_KEEP_VENDOR_MIRRORS="1"
+            shift
+            ;;
+        --reprobe-mirrors)
+            export RVDK_REPROBE_MIRRORS="1"
             shift
             ;;
         --skip-locale)
@@ -328,13 +334,13 @@ esac
 _DISTRO_TITLE="$(printf '%s' "${DISTRO_FLAVOR:0:1}" | tr '[:lower:]' '[:upper:]')${DISTRO_FLAVOR:1}"
 rvdk_prog_init "${_DISTRO_TITLE} Day-0 OS normalization..."
 
-# Helper: US-first DNS & developer/container registry CN touch-plane hygiene
-converge_us_touch_plane() {
+# Helper: Global anycast DNS & developer/container registry CN touch-plane hygiene
+converge_global_touch_plane() {
     if [[ "${RVDK_KEEP_VENDOR_MIRRORS:-0}" == "1" || "${RVDK_KEEP_VENDOR_MIRRORS:-false}" == "true" ]]; then
         return 0
     fi
 
-    # 1. Converge US-anycast DNS surface (1.1.1.1, 8.8.8.8, 1.0.0.1)
+    # 1. Converge global anycast DNS surface (1.1.1.1, 8.8.8.8, 1.0.0.1)
     local cn_dns_re='(114\.114\.114\.114|114\.114\.115\.115|223\.5\.5\.5|223\.6\.6\.6|119\.29\.29\.29|182\.254\.116\.116|180\.76\.76\.76|1\.2\.4\.8|210\.2\.4\.8)'
     local dns_changed="false" dns_f new_dns
     if [[ ! -L /etc/resolv.conf && -f /etc/resolv.conf ]]; then
@@ -411,7 +417,7 @@ FallbackDNS=1.1.1.1 8.8.8.8 1.0.0.1"
     if [[ "$resolved_reload" == "true" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl is-active --quiet systemd-resolved.service 2>/dev/null && systemctl restart systemd-resolved.service 2>/dev/null || true
     fi
-    [[ "$dns_changed" == "true" ]] && log_ok "Converged US-anycast DNS resolver surface (1.1.1.1, 8.8.8.8, 1.0.0.1)"
+    [[ "$dns_changed" == "true" ]] && log_ok "Converged global anycast DNS resolver surface (1.1.1.1, 8.8.8.8, 1.0.0.1)"
 
     # 2. Scrub factory CN PyPI / npm / Cargo / Go / HuggingFace mirror overrides
     local cn_reg_re='(pypi\.tuna\.tsinghua\.edu\.cn|mirrors\.(tuna\.tsinghua\.edu\.cn|aliyun\.com|ustc\.edu\.cn|bfsu\.edu\.cn|cloud\.tencent\.com|zju\.edu\.cn|nju\.edu\.cn|sjtug\.sjtu\.edu\.cn|163\.com|sohu\.com)|repo\.huaweicloud\.com|pypi\.douban(io)?\.com|npmmirror\.com|registry\.npm\.taobao\.org|goproxy\.(cn|io)|rsproxy\.cn|hf-mirror\.com)'
@@ -850,16 +856,16 @@ if [[ "$DEBLOAT_ONLY" == "true" ]]; then
 fi
 
 # ==============================================================================
-# 0. US-FIRST SIGNED HTTPS APT MIRRORS, SUDO, PERSISTENT NTP & UTF-8 LOCALE
+# 0. FASTEST SIGNED HTTPS APT MIRRORS, SUDO, PERSISTENT GEODNS NTP & UTF-8 LOCALE
 # ==============================================================================
-rvdk_prog 5 "Normalizing US-first HTTPS mirrors, NTP & UTF-8 locale..."
+rvdk_prog 5 "Probing fastest HTTPS mirrors, GeoDNS NTP & UTF-8 locale..."
 if declare -F rvdk_apt_normalize_mirrors >/dev/null 2>&1; then
     rvdk_apt_normalize_mirrors
     if ! rvdk_apt_has_lists; then
         rvdk_apt_update
     fi
 fi
-converge_us_touch_plane
+converge_global_touch_plane
 
 if ! command -v sudo >/dev/null 2>&1; then
     log_info "Installing missing 'sudo' package..."
@@ -876,13 +882,13 @@ if ! command -v btop >/dev/null 2>&1; then
     fi
 fi
 
-# Ensure batteryless RISC-V SBCs run persistent NTP pointed at US-first pools
+# Ensure batteryless RISC-V SBCs run persistent NTP pointed at global GeoDNS pools
 if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
     TIMESYNCD_DROPIN_FILE="/etc/systemd/timesyncd.conf.d/10-rvdk-ntp.conf"
     WANT_TIMESYNCD_DROPIN="# Managed by RVDK (os/bootstrap-apt.sh)
 [Time]
-NTP=0.us.pool.ntp.org 1.us.pool.ntp.org 2.us.pool.ntp.org 3.us.pool.ntp.org
-FallbackNTP=time.cloudflare.com time.nist.gov"
+NTP=0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org 3.pool.ntp.org
+FallbackNTP=time.cloudflare.com time.google.com"
 
     NTP_CONF_CHANGED="false"
     if [[ "${RVDK_KEEP_VENDOR_MIRRORS:-0}" != "1" && "${RVDK_KEEP_VENDOR_MIRRORS:-false}" != "true" ]]; then
@@ -896,7 +902,7 @@ FallbackNTP=time.cloudflare.com time.nist.gov"
             if grep -Eq '^[[:space:]]*(pool|server)[[:space:]]+([^[:space:]]*\.cn\.pool\.ntp\.org|ntp[0-9]*\.aliyun\.com|ntp[0-9]*\.tencent\.com|time[0-9]*\.cloud\.tencent\.com|ntp\.ntsc\.ac\.cn|time\.ustc\.edu\.cn)' "$_chrony_cfg" 2>/dev/null; then
                 mkdir -p /var/lib/rvdk/backups/ntp
                 [[ -f "/var/lib/rvdk/backups/ntp/$(basename "$_chrony_cfg").orig" ]] || cp -a "$_chrony_cfg" "/var/lib/rvdk/backups/ntp/$(basename "$_chrony_cfg").orig" 2>/dev/null || true
-                _new_chrony="$(sed -E 's@^([[:space:]]*(pool|server)[[:space:]]+)([^[:space:]]*\.cn\.pool\.ntp\.org|ntp[0-9]*\.aliyun\.com|ntp[0-9]*\.tencent\.com|time[0-9]*\.cloud\.tencent\.com|ntp\.ntsc\.ac\.cn|time\.ustc\.edu\.cn)@pool us.pool.ntp.org@' "$_chrony_cfg")"
+                _new_chrony="$(sed -E 's@^([[:space:]]*(pool|server)[[:space:]]+)([^[:space:]]*\.cn\.pool\.ntp\.org|ntp[0-9]*\.aliyun\.com|ntp[0-9]*\.tencent\.com|time[0-9]*\.cloud\.tencent\.com|ntp\.ntsc\.ac\.cn|time\.ustc\.edu\.cn)@pool pool.ntp.org@' "$_chrony_cfg")"
                 printf '%s\n' "$_new_chrony" | rvdk_atomic_write "$_chrony_cfg" 0644
                 systemctl restart chrony.service 2>/dev/null || systemctl restart chronyd.service 2>/dev/null || true
                 NTP_CONF_CHANGED="true"
@@ -914,21 +920,21 @@ FallbackNTP=time.cloudflare.com time.nist.gov"
     if [[ -n "$_ACTIVE_NTP" ]]; then
         if [[ "$NTP_CONF_CHANGED" == "true" && "$_ACTIVE_NTP" == "systemd-timesyncd.service" ]]; then
             systemctl restart systemd-timesyncd.service 2>/dev/null || true
-            log_ok "Configured US-first NTP pools (${TIMESYNCD_DROPIN_FILE}) and reloaded systemd-timesyncd"
+            log_ok "Configured GeoDNS NTP pools (${TIMESYNCD_DROPIN_FILE}) and reloaded systemd-timesyncd"
         elif [[ "$NTP_CONF_CHANGED" == "true" ]]; then
-            log_ok "Configured US-first NTP pools (${_ACTIVE_NTP})"
+            log_ok "Configured GeoDNS NTP pools (${_ACTIVE_NTP})"
         else
-            log_skip "US-first NTP time synchronization already active (${_ACTIVE_NTP})"
+            log_skip "GeoDNS NTP time synchronization already active (${_ACTIVE_NTP})"
         fi
     else
-        log_info "Enabling persistent US-first NTP synchronization (systemd-timesyncd)..."
+        log_info "Enabling persistent GeoDNS NTP synchronization (systemd-timesyncd)..."
         if [[ ! -x /lib/systemd/systemd-timesyncd && ! -x /usr/lib/systemd/systemd-timesyncd ]]; then
             rvdk_apt_ensure systemd-timesyncd
         fi
         systemctl unmask systemd-timesyncd.service >/dev/null 2>&1 || true
         systemctl enable --now systemd-timesyncd.service >/dev/null 2>&1 || true
         command -v timedatectl >/dev/null 2>&1 && timedatectl set-ntp true >/dev/null 2>&1 || true
-        log_ok "Enabled persistent US-first NTP synchronization (systemd-timesyncd.service)"
+        log_ok "Enabled persistent GeoDNS NTP synchronization (systemd-timesyncd.service)"
     fi
 
     # Refresh systemd clock-epoch / fake-hwclock / timesync floor so clean & unclean reboots never regress to factory image build dates

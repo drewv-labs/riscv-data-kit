@@ -264,8 +264,9 @@ fi
 #    monotonically before APT InRelease validation or git HTTPS transport runs.
 rvdk_sync_cold_clock
 
-# 0b. Scrub factory CN mirrors onto US-first signed HTTPS endpoints BEFORE Day-0
-#     prerequisite installs (`git`, `curl`, `bash`) ever touch `apt-get` / `opkg` / `apk`.
+# 0b. Probe fastest signed HTTPS mirrors on first run (or normalize factory CN
+#     mirrors onto canonical global endpoints when offline / before curl exists)
+#     BEFORE Day-0 prerequisite installs (`git`, `curl`, `bash`) touch APT/opkg/apk.
 normalize_pkg_mirrors_early() {
     [[ "$(uname -s)" == "Linux" ]] || return 0
     if [[ "${RVDK_KEEP_VENDOR_MIRRORS:-0}" == "1" || "${RVDK_KEEP_VENDOR_MIRRORS:-false}" == "true" ]]; then
@@ -280,22 +281,111 @@ normalize_pkg_mirrors_early() {
     local scheme="http"
     [[ -s /etc/ssl/certs/ca-certificates.crt || -s /etc/ssl/certs/ca-bundle.crt ]] && scheme="https"
 
+    local has_probe_helpers="false"
+    if typeset -f rvdk_known_mirror_bases_regex >/dev/null 2>&1 \
+        && typeset -f rvdk_probe_fastest_mirror >/dev/null 2>&1 \
+        && typeset -f rvdk_mirrors_load_cache >/dev/null 2>&1; then
+        has_probe_helpers="true"
+        rvdk_mirrors_load_cache || true
+    fi
+
     if command -v apt-get >/dev/null 2>&1; then
         local src_files=() f
         [[ -f /etc/apt/sources.list ]] && src_files+=("/etc/apt/sources.list")
         if [[ -d /etc/apt/sources.list.d ]]; then
             while IFS= read -r f; do
                 [[ -n "$f" ]] && src_files+=("$f")
-            done < <(find /etc/apt/sources.list.d -maxdepth 1 -type f \( -name '*.list' -o -name '*.sources' \) 2>/dev/null | sort)
+            done < <(find /etc/apt/sources.list.d -maxdepth 1 -type f \( -name '*.list' -o -name '*.sources' \) 2>/dev/null | LC_ALL=C sort)
         fi
+
+        local deb_base="deb.debian.org/debian"
+        local deb_sec_base="security.debian.org/debian-security"
+        local ub_ports_base="ports.ubuntu.com/ubuntu-ports"
+        local ub_base="archive.ubuntu.com/ubuntu"
+        local deb_sec_re="" deb_re="" ub_ports_re="" ub_re=""
+        local early_probed="false"
+
+        if [[ "$has_probe_helpers" == "true" && ${#src_files[@]} -gt 0 ]]; then
+            deb_sec_re="$(rvdk_known_mirror_bases_regex debian-security)"
+            deb_re="$(rvdk_known_mirror_bases_regex debian)"
+            ub_ports_re="$(rvdk_known_mirror_bases_regex ubuntu-ports)"
+            ub_re="$(rvdk_known_mirror_bases_regex ubuntu)"
+
+            local os_codename="" ub_codename="" arch=""
+            if [[ -r /etc/os-release ]]; then
+                os_codename="$(awk -F= '/^VERSION_CODENAME=/ {gsub(/["'\'']/, "", $2); print tolower($2); exit}' /etc/os-release 2>/dev/null || true)"
+                ub_codename="$(awk -F= '/^UBUNTU_CODENAME=/ {gsub(/["'\'']/, "", $2); print tolower($2); exit}' /etc/os-release 2>/dev/null || true)"
+                [[ -z "$os_codename" && -n "$ub_codename" ]] && os_codename="$ub_codename"
+            fi
+            arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+
+            if [[ "${RVDK_MIRRORS_PROBED:-0}" != "1" || "${RVDK_MIRRORS_SCHEME:-}" != "$scheme" ]]; then
+                local _pres=""
+                if RVDK_MATCH_RE="$deb_re" awk 'BEGIN{re="https?://(" ENVIRON["RVDK_MATCH_RE"] ")([[:space:]/]|$)"} !/^[[:space:]]*#/ && $0 ~ re {f=1;exit} END{exit !f}' "${src_files[@]}" 2>/dev/null; then
+                    if _pres="$(rvdk_probe_fastest_mirror debian "$scheme" "dists/${os_codename:-trixie}/InRelease" "$arch")"; then
+                        RVDK_MIRROR_DEBIAN="${_pres%% *}"
+                        RVDK_MIRROR_DEBIAN_MS="${_pres#* }"
+                        early_probed="true"
+                    fi
+                fi
+                if RVDK_MATCH_RE="$deb_sec_re" awk 'BEGIN{re="https?://(" ENVIRON["RVDK_MATCH_RE"] ")([[:space:]/]|$)"} !/^[[:space:]]*#/ && $0 ~ re {f=1;exit} END{exit !f}' "${src_files[@]}" 2>/dev/null; then
+                    local _sec_suite="trixie-security"
+                    if [[ -n "$os_codename" && "$os_codename" != "sid" && "$os_codename" != "unstable" && "$os_codename" != "experimental" ]]; then
+                        _sec_suite="${os_codename}-security"
+                    fi
+                    if _pres="$(rvdk_probe_fastest_mirror debian-security "$scheme" "dists/${_sec_suite}/InRelease" "$arch")"; then
+                        RVDK_MIRROR_DEBIAN_SECURITY="${_pres%% *}"
+                        RVDK_MIRROR_DEBIAN_SECURITY_MS="${_pres#* }"
+                        early_probed="true"
+                    fi
+                fi
+                if RVDK_MATCH_RE="$ub_ports_re" awk 'BEGIN{re="https?://(" ENVIRON["RVDK_MATCH_RE"] ")([[:space:]/]|$)"} !/^[[:space:]]*#/ && $0 ~ re {f=1;exit} END{exit !f}' "${src_files[@]}" 2>/dev/null; then
+                    if _pres="$(rvdk_probe_fastest_mirror ubuntu-ports "$scheme" "dists/${ub_codename:-${os_codename:-noble}}/InRelease" "$arch")"; then
+                        RVDK_MIRROR_UBUNTU_PORTS="${_pres%% *}"
+                        RVDK_MIRROR_UBUNTU_PORTS_MS="${_pres#* }"
+                        early_probed="true"
+                    fi
+                fi
+                if RVDK_MATCH_RE="$ub_re" awk 'BEGIN{re="https?://(" ENVIRON["RVDK_MATCH_RE"] ")([[:space:]/]|$)"} !/^[[:space:]]*#/ && $0 ~ re {f=1;exit} END{exit !f}' "${src_files[@]}" 2>/dev/null; then
+                    if _pres="$(rvdk_probe_fastest_mirror ubuntu "$scheme" "dists/${ub_codename:-${os_codename:-noble}}/InRelease" "$arch")"; then
+                        RVDK_MIRROR_UBUNTU="${_pres%% *}"
+                        RVDK_MIRROR_UBUNTU_MS="${_pres#* }"
+                        early_probed="true"
+                    fi
+                fi
+                if [[ "$early_probed" == "true" ]]; then
+                    RVDK_MIRRORS_PROBED="1"
+                    RVDK_MIRRORS_SCHEME="$scheme"
+                    RVDK_MIRRORS_PROBED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+                    rvdk_mirrors_save_cache
+                fi
+            fi
+
+            [[ -n "${RVDK_MIRROR_DEBIAN:-}" ]] && deb_base="$RVDK_MIRROR_DEBIAN"
+            [[ -n "${RVDK_MIRROR_DEBIAN_SECURITY:-}" ]] && deb_sec_base="$RVDK_MIRROR_DEBIAN_SECURITY"
+            [[ -n "${RVDK_MIRROR_UBUNTU_PORTS:-}" ]] && ub_ports_base="$RVDK_MIRROR_UBUNTU_PORTS"
+            [[ -n "${RVDK_MIRROR_UBUNTU:-}" ]] && ub_base="$RVDK_MIRROR_UBUNTU"
+        fi
+
         local changed="false" rendered bname backup_dir="/var/lib/rvdk/backups/apt"
-        local -a sed_exprs=(
-            -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/debian-security([[:space:]/]|$)@${scheme}://security.debian.org/debian-security\\2@g"
-            -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/debian([[:space:]/]|$)@${scheme}://deb.debian.org/debian\\2@g"
-            -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/ubuntu-ports([[:space:]/]|$)@${scheme}://ports.ubuntu.com/ubuntu-ports\\2@g"
-            -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/ubuntu([[:space:]/]|$)@${scheme}://us.archive.ubuntu.com/ubuntu\\2@g"
-            -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/armbian([[:space:]/]|$)@${scheme}://apt.armbian.com\\2@g"
-        )
+        local -a sed_exprs=()
+        if [[ -n "$deb_re" ]]; then
+            sed_exprs=(
+                -e "/^[[:space:]]*#/! s@https?://(${deb_sec_re})([[:space:]/]|$)@${scheme}://${deb_sec_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${deb_re})([[:space:]/]|$)@${scheme}://${deb_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${ub_ports_re})([[:space:]/]|$)@${scheme}://${ub_ports_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${ub_re})([[:space:]/]|$)@${scheme}://${ub_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/armbian([[:space:]/]|$)@${scheme}://apt.armbian.com\\2@g"
+            )
+        else
+            sed_exprs=(
+                -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/debian-security([[:space:]/]|$)@${scheme}://${deb_sec_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/debian([[:space:]/]|$)@${scheme}://${deb_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/ubuntu-ports([[:space:]/]|$)@${scheme}://${ub_ports_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/ubuntu([[:space:]/]|$)@${scheme}://${ub_base}\\2@g"
+                -e "/^[[:space:]]*#/! s@https?://(${cn_hosts})/armbian([[:space:]/]|$)@${scheme}://apt.armbian.com\\2@g"
+            )
+        fi
         if [[ "$scheme" == "https" ]]; then
             sed_exprs+=(-e '/^[[:space:]]*#/! s@http://apt\.armbian\.com([[:space:]/]|$)@https://apt.armbian.com\1@g')
         fi
@@ -312,21 +402,50 @@ normalize_pkg_mirrors_early() {
         done
         if [[ "$changed" == "true" ]]; then
             rm -rf /var/lib/apt/lists/* 2>/dev/null || true
-            log_ok "Normalized factory APT mirrors onto US-first signed ${scheme} endpoints"
+            if [[ "$early_probed" == "true" ]]; then
+                log_ok "Probed and configured fastest signed ${scheme} APT mirrors"
+            else
+                log_ok "Normalized factory APT mirrors onto canonical signed ${scheme} endpoints"
+            fi
         fi
     fi
 
-    local owrt_f owrt_rendered
+    local owrt_target="downloads.openwrt.org" owrt_known_re="" owrt_f owrt_rendered
+    local has_owrt_feeds="false"
     for owrt_f in /etc/opkg/distfeeds.conf /etc/opkg/customfeeds.conf /etc/apk/repositories; do
-        [[ -f "$owrt_f" ]] || continue
-        owrt_rendered="$(sed -E "/^[[:space:]]*#/! s@https?://(${cn_hosts})/openwrt([[:space:]/]|$)@${scheme}://downloads.openwrt.org\\2@g" "$owrt_f")"
-        if ! printf '%s\n' "$owrt_rendered" | cmp -s - "$owrt_f" 2>/dev/null; then
-            mkdir -p /var/lib/rvdk/backups/openwrt
-            [[ -f "/var/lib/rvdk/backups/openwrt/$(basename "$owrt_f").orig" ]] || cp -a "$owrt_f" "/var/lib/rvdk/backups/openwrt/$(basename "$owrt_f").orig" 2>/dev/null || true
-            printf '%s\n' "$owrt_rendered" | rvdk_atomic_write "$owrt_f" 0644
-            log_ok "Normalized OpenWrt package feeds onto ${scheme}://downloads.openwrt.org"
-        fi
+        [[ -f "$owrt_f" ]] && has_owrt_feeds="true"
     done
+    if [[ "$has_owrt_feeds" == "true" ]]; then
+        if [[ "$has_probe_helpers" == "true" ]]; then
+            owrt_known_re="$(rvdk_known_mirror_bases_regex openwrt)"
+            if [[ "${RVDK_MIRRORS_PROBED:-0}" != "1" || "${RVDK_MIRRORS_SCHEME:-}" != "$scheme" || -z "${RVDK_MIRROR_OPENWRT:-}" ]]; then
+                local _opres=""
+                if _opres="$(rvdk_probe_fastest_mirror openwrt "$scheme" "releases/")"; then
+                    RVDK_MIRROR_OPENWRT="${_opres%% *}"
+                    RVDK_MIRROR_OPENWRT_MS="${_opres#* }"
+                    RVDK_MIRRORS_PROBED="1"
+                    RVDK_MIRRORS_SCHEME="$scheme"
+                    RVDK_MIRRORS_PROBED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+                    rvdk_mirrors_save_cache
+                fi
+            fi
+            [[ -n "${RVDK_MIRROR_OPENWRT:-}" ]] && owrt_target="$RVDK_MIRROR_OPENWRT"
+        fi
+        for owrt_f in /etc/opkg/distfeeds.conf /etc/opkg/customfeeds.conf /etc/apk/repositories; do
+            [[ -f "$owrt_f" ]] || continue
+            if [[ -n "$owrt_known_re" ]]; then
+                owrt_rendered="$(sed -E "/^[[:space:]]*#/! s@https?://(${owrt_known_re})([[:space:]/]|$)@${scheme}://${owrt_target}\\2@g" "$owrt_f")"
+            else
+                owrt_rendered="$(sed -E "/^[[:space:]]*#/! s@https?://(${cn_hosts})/openwrt([[:space:]/]|$)@${scheme}://${owrt_target}\\2@g" "$owrt_f")"
+            fi
+            if ! printf '%s\n' "$owrt_rendered" | cmp -s - "$owrt_f" 2>/dev/null; then
+                mkdir -p /var/lib/rvdk/backups/openwrt
+                [[ -f "/var/lib/rvdk/backups/openwrt/$(basename "$owrt_f").orig" ]] || cp -a "$owrt_f" "/var/lib/rvdk/backups/openwrt/$(basename "$owrt_f").orig" 2>/dev/null || true
+                printf '%s\n' "$owrt_rendered" | rvdk_atomic_write "$owrt_f" 0644
+                log_ok "Normalized OpenWrt package feeds onto ${scheme}://${owrt_target}"
+            fi
+        done
+    fi
 }
 
 # 1. Ensure bash, git (+ HTTPS transport), and curl are installed across Debian/Ubuntu/Bianbu & OpenWrt

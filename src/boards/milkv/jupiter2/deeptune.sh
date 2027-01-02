@@ -87,6 +87,7 @@ if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
                 RVDK_PROGBAR_SESSION
                 RVDK_PROG_BASE
                 RVDK_PROG_SPAN
+                RVDK_REPROBE_MIRRORS
                 RVDK_SECONDARY_NIC
                 RVDK_SKIP_NET_GUARD
                 RVDK_SOC

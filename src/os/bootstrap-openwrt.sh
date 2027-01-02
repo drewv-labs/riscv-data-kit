@@ -2,9 +2,9 @@
 # ==============================================================================
 # DREW-V Labs // Day-0 OpenWrt RISC-V Router Node Bootstrap Script
 # Path: riscv-data-kit/src/os/bootstrap-openwrt.sh
-# Description: Idempotent Layer 1D cold-RTC sync, US-first opkg/apk feed & pure
-#              UCI NTP/dnsmasq normalization, UCI hostname, optional operator
-#              SSH/sudo account, and fw4-integrated IPv4 IP-Options Prerouting
+# Description: Idempotent Layer 1D cold-RTC sync, first-run fastest-mirror
+#              opkg/apk feed & pure UCI GeoDNS NTP/dnsmasq normalization, UCI
+#              hostname, optional operator SSH/sudo account, and fw4-integrated IPv4 IP-Options Prerouting
 #              Drop Guard (`ip hdrlength > 20B`) & MPTCP Lockdown for OpenWrt
 #              RISC-V gateway/router nodes (e.g., Orange Pi R2S).
 #
@@ -159,6 +159,7 @@ if ! typeset -f rvdk_sudo_preserve >/dev/null 2>&1; then
             RVDK_PROGBAR_SESSION
             RVDK_PROG_BASE
             RVDK_PROG_SPAN
+            RVDK_REPROBE_MIRRORS
             RVDK_SECONDARY_NIC
             RVDK_SKIP_NET_GUARD
             RVDK_SOC
@@ -218,6 +219,7 @@ Options:
       --prompt-password       Always prompt for password via /dev/tty on user creation
       --no-prompt-password    Keep password locked on user creation (alias: --lock-password)
       --keep-mirrors          Preserve existing OpenWrt package, dnsmasq & NTP mirror configs
+      --reprobe-mirrors       Force a fresh parallel fastest-mirror probe
       --skip-net-guard        Skip IPv4 IP-Options Prerouting Drop Guard (ip hdrlength > 20B) & MPTCP Lockdown
       --no-apt-update         Ignored on OpenWrt (compatibility flag)
       --noprogbar             Suppress persistent bottom progress bar
@@ -237,6 +239,8 @@ while [[ $# -gt 0 ]]; do
             NOPASSWD_SUDO="true"; shift ;;
         --keep-mirrors)
             export RVDK_KEEP_VENDOR_MIRRORS="1"; shift ;;
+        --reprobe-mirrors)
+            export RVDK_REPROBE_MIRRORS="1"; shift ;;
         --skip-net-guard)
             SKIP_NET_GUARD="true"
             export RVDK_SKIP_NET_GUARD="1"
@@ -281,7 +285,7 @@ export LANG="C" LC_ALL="C"
 rvdk_prog_init "OpenWrt Day-0 router normalization..."
 rvdk_sync_cold_clock
 
-# 0. Normalize OpenWrt package feeds & pure UCI NTP/dnsmasq servers onto US-first endpoints
+# 0. Probe fastest OpenWrt package mirror on first run & normalize pure UCI GeoDNS NTP/dnsmasq servers
 #    Invariant: NEVER touch `/etc/config/network` and NEVER directly awk/sed `/etc/config/*`.
 if [[ "${RVDK_KEEP_VENDOR_MIRRORS:-0}" != "1" && "${RVDK_KEEP_VENDOR_MIRRORS:-false}" != "true" ]]; then
     OWRT_CN_HOSTS=""
@@ -290,10 +294,41 @@ if [[ "${RVDK_KEEP_VENDOR_MIRRORS:-0}" != "1" && "${RVDK_KEEP_VENDOR_MIRRORS:-fa
     fi
     OWRT_SCHEME="http"
     [[ -s /etc/ssl/certs/ca-certificates.crt || -s /etc/ssl/certs/ca-bundle.crt ]] && OWRT_SCHEME="https"
+    OWRT_TARGET="downloads.openwrt.org"
+    OWRT_KNOWN_RE=""
+    OWRT_PROBED_NOW="false"
+    if typeset -f rvdk_known_mirror_bases_regex >/dev/null 2>&1 \
+        && typeset -f rvdk_probe_fastest_mirror >/dev/null 2>&1 \
+        && typeset -f rvdk_mirrors_load_cache >/dev/null 2>&1; then
+        OWRT_KNOWN_RE="$(rvdk_known_mirror_bases_regex openwrt)"
+        rvdk_mirrors_load_cache || true
+        if [[ "${RVDK_REPROBE_MIRRORS:-0}" == "1" || "${RVDK_REPROBE_MIRRORS:-false}" == "true" \
+            || "${RVDK_MIRRORS_PROBED:-0}" != "1" || "${RVDK_MIRRORS_SCHEME:-}" != "$OWRT_SCHEME" \
+            || -z "${RVDK_MIRROR_OPENWRT:-}" ]]; then
+            _owrt_probe_res=""
+            if _owrt_probe_res="$(rvdk_probe_fastest_mirror openwrt "$OWRT_SCHEME" "releases/")"; then
+                RVDK_MIRROR_OPENWRT="${_owrt_probe_res%% *}"
+                RVDK_MIRROR_OPENWRT_MS="${_owrt_probe_res#* }"
+                RVDK_MIRRORS_PROBED="1"
+                RVDK_MIRRORS_SCHEME="$OWRT_SCHEME"
+                RVDK_MIRRORS_PROBED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+                rvdk_mirrors_save_cache
+                OWRT_PROBED_NOW="true"
+                log_ok "Probed fastest OpenWrt mirror: ${OWRT_SCHEME}://${RVDK_MIRROR_OPENWRT} (${RVDK_MIRROR_OPENWRT_MS}ms)"
+            fi
+        fi
+        [[ -n "${RVDK_MIRROR_OPENWRT:-}" ]] && OWRT_TARGET="$RVDK_MIRROR_OPENWRT"
+    fi
     OWRT_FEED_CHANGED="false"
     for _of in /etc/opkg/distfeeds.conf /etc/opkg/customfeeds.conf /etc/apk/repositories; do
-        [[ -n "$OWRT_CN_HOSTS" && -f "$_of" ]] || continue
-        _rendered_of="$(sed -E "/^[[:space:]]*#/! s@https?://(${OWRT_CN_HOSTS})/openwrt([[:space:]/]|$)@${OWRT_SCHEME}://downloads.openwrt.org\\2@g" "$_of")"
+        [[ -f "$_of" ]] || continue
+        if [[ -n "$OWRT_KNOWN_RE" ]]; then
+            _rendered_of="$(sed -E "/^[[:space:]]*#/! s@https?://(${OWRT_KNOWN_RE})([[:space:]/]|$)@${OWRT_SCHEME}://${OWRT_TARGET}\\2@g" "$_of")"
+        elif [[ -n "$OWRT_CN_HOSTS" ]]; then
+            _rendered_of="$(sed -E "/^[[:space:]]*#/! s@https?://(${OWRT_CN_HOSTS})/openwrt([[:space:]/]|$)@${OWRT_SCHEME}://${OWRT_TARGET}\\2@g" "$_of")"
+        else
+            continue
+        fi
         if ! printf '%s\n' "$_rendered_of" | cmp -s - "$_of" 2>/dev/null; then
             mkdir -p /var/lib/rvdk/backups/openwrt
             [[ -f "/var/lib/rvdk/backups/openwrt/$(basename "$_of").orig" ]] || cp -a "$_of" "/var/lib/rvdk/backups/openwrt/$(basename "$_of").orig" 2>/dev/null || true
@@ -301,26 +336,30 @@ if [[ "${RVDK_KEEP_VENDOR_MIRRORS:-0}" != "1" && "${RVDK_KEEP_VENDOR_MIRRORS:-fa
             OWRT_FEED_CHANGED="true"
         fi
     done
-    [[ "$OWRT_FEED_CHANGED" == "true" ]] && log_ok "Normalized OpenWrt package feeds onto ${OWRT_SCHEME}://downloads.openwrt.org"
+    if [[ "$OWRT_FEED_CHANGED" == "true" ]]; then
+        log_ok "Normalized OpenWrt package feeds onto ${OWRT_SCHEME}://${OWRT_TARGET}"
+    elif [[ "$OWRT_PROBED_NOW" != "true" ]]; then
+        log_skip "OpenWrt package feeds already converged on ${OWRT_SCHEME}://${OWRT_TARGET}"
+    fi
 
     if command -v uci >/dev/null 2>&1; then
         CUR_OWRT_NTP="$(uci -q get system.ntp.server || true)"
-        WANT_OWRT_NTP="0.us.pool.ntp.org 1.us.pool.ntp.org 2.us.pool.ntp.org 3.us.pool.ntp.org time.cloudflare.com"
+        WANT_OWRT_NTP="0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org 3.pool.ntp.org time.cloudflare.com"
         if [[ "$CUR_OWRT_NTP" != "$WANT_OWRT_NTP" ]]; then
             if [[ -f /etc/config/system && ! -f /var/lib/rvdk/backups/openwrt/system.orig ]]; then
                 mkdir -p /var/lib/rvdk/backups/openwrt
                 cp -a /etc/config/system /var/lib/rvdk/backups/openwrt/system.orig 2>/dev/null || true
             fi
             uci -q delete system.ntp.server || true
-            for _ns in 0.us.pool.ntp.org 1.us.pool.ntp.org 2.us.pool.ntp.org 3.us.pool.ntp.org time.cloudflare.com; do
+            for _ns in 0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org 3.pool.ntp.org time.cloudflare.com; do
                 uci add_list "system.ntp.server=${_ns}"
             done
             uci set system.ntp.enabled='1'
             uci commit system
             [[ -x /etc/init.d/sysntpd ]] && /etc/init.d/sysntpd reload 2>/dev/null || true
-            log_ok "Configured OpenWrt UCI NTP servers onto US-first pools"
+            log_ok "Configured OpenWrt UCI NTP servers onto global GeoDNS pools"
         else
-            log_skip "OpenWrt UCI NTP servers already converged on US-first pools"
+            log_skip "OpenWrt UCI NTP servers already converged on global GeoDNS pools"
         fi
 
         # Scrub hardcoded CN resolvers strictly on `dhcp` `dnsmasq` sections via `uci` CLI

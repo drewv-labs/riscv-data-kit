@@ -307,6 +307,7 @@ _RVDK_SUDO_PRESERVE_ALLOWLIST=(
     RVDK_PROGBAR_SESSION
     RVDK_PROG_BASE
     RVDK_PROG_SPAN
+    RVDK_REPROBE_MIRRORS
     RVDK_SECONDARY_NIC
     RVDK_SKIP_NET_GUARD
     RVDK_SOC
@@ -1037,14 +1038,387 @@ rvdk_sync_cold_clock() {
     return 0
 }
 
-# Canonical ERE alternation of regional CN/HK package mirrors rewritten onto
-# signed US-first canonical upstream endpoints (single source of truth shared
-# by lib/apt.sh, install-cli.sh, and os/bootstrap-openwrt.sh; zero inner
-# capture groups for deterministic sed \1/\2 backreferences).
+# Canonical ERE alternation of regional CN/HK package mirrors recognized during
+# mirror normalization (single source of truth shared by lib/apt.sh,
+# install-cli.sh, and os/bootstrap-openwrt.sh; zero inner capture groups for
+# deterministic sed \1/\2 backreferences).
 RVDK_CN_MIRROR_HOSTS_RE='repo\.huaweicloud\.com|mirrors\.tuna\.tsinghua\.edu\.cn|mirrors\.bfsu\.edu\.cn|mirrors\.ustc\.edu\.cn|mirrors\.aliyun\.com|mirrors\.163\.com|mirrors\.cloud\.tencent\.com|mirrors\.sohu\.com|mirrors\.zju\.edu\.cn|mirrors\.nju\.edu\.cn|mirrors\.sjtug\.sjtu\.edu\.cn|mirrors\.shanghaitech\.edu\.cn|mirrors\.hit\.edu\.cn|mirrors\.lzu\.edu\.cn|mirrors\.cqu\.edu\.cn|mirrors\.neusoft\.edu\.cn|mirrors\.xjtu\.edu\.cn|mirror\.iscas\.ac\.cn|mirror\.sjtu\.edu\.cn|mirror\.lzu\.edu\.cn|cn\.archive\.ubuntu\.com|hk\.archive\.ubuntu\.com|ftp\.cn\.debian\.org|ftp\.hk\.debian\.org'
 
 rvdk_cn_mirror_hosts_regex() {
     printf '%s\n' "$RVDK_CN_MIRROR_HOSTS_RE"
+}
+
+# Validate a scheme-less mirror base (`host` or `host/path`, no trailing slash,
+# no traversal, no sed delimiter `@`, no whitespace or shell metacharacters).
+rvdk_validate_mirror_base() {
+    local base="${1:-}"
+    [[ ${#base} -ge 3 && ${#base} -le 200 ]] || return 1
+    [[ "$base" != *"://"* && "$base" != *".."* && "$base" != */ ]] || return 1
+    [[ "$base" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(/[A-Za-z0-9._-]+)*$ ]]
+}
+
+# Canonical global GeoDNS/CDN fallback endpoint per package repository family
+# (used when offline, air-gapped, or before HTTP probe tools are installed).
+rvdk_mirror_default_for() {
+    case "${1:-}" in
+        debian)          printf 'deb.debian.org/debian\n' ;;
+        debian-security) printf 'security.debian.org/debian-security\n' ;;
+        ubuntu-ports)    printf 'ports.ubuntu.com/ubuntu-ports\n' ;;
+        ubuntu)          printf 'archive.ubuntu.com/ubuntu\n' ;;
+        armbian)         printf 'apt.armbian.com\n' ;;
+        openwrt)         printf 'downloads.openwrt.org\n' ;;
+        *)               return 1 ;;
+    esac
+}
+
+# Globally distributed, verified HTTPS mirror candidate pools per repository
+# family (CDN/anycast, North America, Europe, Asia-Pacific, Oceania, South
+# America, and China). All APT packages remain cryptographically verified by
+# Debian/Ubuntu GPG keyrings.
+rvdk_mirror_candidates_for() {
+    case "${1:-}" in
+        debian)
+            printf '%s\n' \
+                'deb.debian.org/debian' \
+                'mirrors.edge.kernel.org/debian' \
+                'mirrors.mit.edu/debian' \
+                'mirrors.ocf.berkeley.edu/debian' \
+                'mirror.rackspace.com/debian' \
+                'mirror.csclub.uwaterloo.ca/debian' \
+                'ftp.fau.de/debian' \
+                'mirror.init7.net/debian' \
+                'mirror.ox.ac.uk/debian' \
+                'ftp.udx.icscoe.jp/Linux/debian' \
+                'mirror.aarnet.edu.au/pub/debian' \
+                'mirror.ufscar.br/debian' \
+                'mirrors.tuna.tsinghua.edu.cn/debian' \
+                'mirrors.ustc.edu.cn/debian'
+            ;;
+        debian-security)
+            printf '%s\n' \
+                'security.debian.org/debian-security' \
+                'mirrors.ocf.berkeley.edu/debian-security' \
+                'mirror.rackspace.com/debian-security' \
+                'mirror.csclub.uwaterloo.ca/debian-security' \
+                'mirror.init7.net/debian-security' \
+                'mirrors.xtom.nl/debian-security' \
+                'mirrors.xtom.de/debian-security' \
+                'mirrors.xtom.jp/debian-security' \
+                'mirror.aarnet.edu.au/pub/debian-security' \
+                'mirrors.tuna.tsinghua.edu.cn/debian-security' \
+                'mirrors.ustc.edu.cn/debian-security'
+            ;;
+        ubuntu-ports)
+            printf '%s\n' \
+                'ports.ubuntu.com/ubuntu-ports' \
+                'mirrors.mit.edu/ubuntu-ports' \
+                'mirrors.ocf.berkeley.edu/ubuntu-ports' \
+                'mirror.us.leaseweb.net/ubuntu-ports' \
+                'mirror.csclub.uwaterloo.ca/ubuntu-ports' \
+                'ftp.fau.de/ubuntu-ports' \
+                'mirror.nl.leaseweb.net/ubuntu-ports' \
+                'mirror.de.leaseweb.net/ubuntu-ports' \
+                'ftp.udx.icscoe.jp/Linux/ubuntu-ports' \
+                'mirror.sg.gs/ubuntu-ports' \
+                'mirror.aarnet.edu.au/pub/ubuntu/ports' \
+                'mirrors.tuna.tsinghua.edu.cn/ubuntu-ports' \
+                'mirrors.ustc.edu.cn/ubuntu-ports' \
+                'mirrors.aliyun.com/ubuntu-ports'
+            ;;
+        ubuntu)
+            printf '%s\n' \
+                'archive.ubuntu.com/ubuntu' \
+                'mirrors.edge.kernel.org/ubuntu' \
+                'mirrors.mit.edu/ubuntu' \
+                'mirrors.ocf.berkeley.edu/ubuntu' \
+                'mirror.rackspace.com/ubuntu' \
+                'mirror.csclub.uwaterloo.ca/ubuntu' \
+                'ftp.fau.de/ubuntu' \
+                'nl.archive.ubuntu.com/ubuntu' \
+                'gb.archive.ubuntu.com/ubuntu' \
+                'jp.archive.ubuntu.com/ubuntu' \
+                'mirror.aarnet.edu.au/pub/ubuntu/archive' \
+                'mirrors.tuna.tsinghua.edu.cn/ubuntu' \
+                'mirrors.ustc.edu.cn/ubuntu' \
+                'mirrors.aliyun.com/ubuntu'
+            ;;
+        openwrt)
+            printf '%s\n' \
+                'downloads.openwrt.org' \
+                'mirrors.xtom.com/openwrt' \
+                'mirrors.xtom.de/openwrt' \
+                'mirrors.xtom.hk/openwrt' \
+                'mirrors.tuna.tsinghua.edu.cn/openwrt' \
+                'mirrors.ustc.edu.cn/openwrt' \
+                'mirrors.aliyun.com/openwrt'
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Build a parenthesis-free ERE alternation matching every known mirror base for
+# <family> (curated global candidates + official/regional defaults + CN mirror
+# hosts with the family suffix), leaving non-OS third-party repos untouched.
+rvdk_known_mirror_bases_regex() {
+    local family="${1:-}"
+    local suffix="" extra_re=""
+    case "$family" in
+        debian)
+            suffix="/debian"
+            extra_re='deb\.debian\.org/debian|cdn-fastly\.deb\.debian\.org/debian|ftp\.debian\.org/debian|ftp\.[a-z]{2}\.debian\.org/debian'
+            ;;
+        debian-security)
+            suffix="/debian-security"
+            extra_re='security\.debian\.org/debian-security'
+            ;;
+        ubuntu-ports)
+            suffix="/ubuntu-ports"
+            extra_re='ports\.ubuntu\.com/ubuntu-ports'
+            ;;
+        ubuntu)
+            suffix="/ubuntu"
+            extra_re='archive\.ubuntu\.com/ubuntu|[a-z]{2}\.archive\.ubuntu\.com/ubuntu'
+            ;;
+        openwrt)
+            suffix="/openwrt"
+            extra_re='downloads\.openwrt\.org'
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    local -a parts=()
+    local item escaped
+    IFS='|' read -r -a parts <<< "$extra_re"
+
+    while IFS= read -r item; do
+        [[ -n "$item" ]] || continue
+        escaped="${item//./\\.}"
+        parts+=("$escaped")
+    done < <(rvdk_mirror_candidates_for "$family")
+
+    local -a cn_arr=()
+    local cn_re=""
+    cn_re="$(rvdk_cn_mirror_hosts_regex)"
+    IFS='|' read -r -a cn_arr <<< "$cn_re"
+    for item in ${cn_arr[@]+"${cn_arr[@]}"}; do
+        [[ -n "$item" ]] || continue
+        parts+=("${item}${suffix}")
+    done
+
+    # Deduplicate while preserving order
+    local -a unique_parts=()
+    local seen_str="|"
+    for item in ${parts[@]+"${parts[@]}"}; do
+        if [[ "$seen_str" != *"|${item}|"* ]]; then
+            unique_parts+=("$item")
+            seen_str+="${item}|"
+        fi
+    done
+
+    rvdk_join_by "|" ${unique_parts[@]+"${unique_parts[@]}"}
+    printf '\n'
+}
+
+rvdk_mirrors_env_path() {
+    printf '%s\n' "${RVDK_MIRRORS_ENV:-/etc/rvdk/mirrors.env}"
+}
+
+rvdk_mirrors_load_cache() {
+    local mfile
+    mfile="$(rvdk_mirrors_env_path)"
+    RVDK_MIRRORS_PROBED=""
+    RVDK_MIRRORS_SCHEME=""
+    RVDK_MIRRORS_PROBED_AT=""
+    RVDK_MIRROR_DEBIAN=""
+    RVDK_MIRROR_DEBIAN_MS=""
+    RVDK_MIRROR_DEBIAN_SECURITY=""
+    RVDK_MIRROR_DEBIAN_SECURITY_MS=""
+    RVDK_MIRROR_UBUNTU_PORTS=""
+    RVDK_MIRROR_UBUNTU_PORTS_MS=""
+    RVDK_MIRROR_UBUNTU=""
+    RVDK_MIRROR_UBUNTU_MS=""
+    RVDK_MIRROR_OPENWRT=""
+    RVDK_MIRROR_OPENWRT_MS=""
+
+    [[ -r "$mfile" ]] || return 1
+
+    rvdk_kv_load "$mfile" \
+        RVDK_MIRRORS_PROBED \
+        RVDK_MIRRORS_SCHEME \
+        RVDK_MIRRORS_PROBED_AT \
+        RVDK_MIRROR_DEBIAN \
+        RVDK_MIRROR_DEBIAN_MS \
+        RVDK_MIRROR_DEBIAN_SECURITY \
+        RVDK_MIRROR_DEBIAN_SECURITY_MS \
+        RVDK_MIRROR_UBUNTU_PORTS \
+        RVDK_MIRROR_UBUNTU_PORTS_MS \
+        RVDK_MIRROR_UBUNTU \
+        RVDK_MIRROR_UBUNTU_MS \
+        RVDK_MIRROR_OPENWRT \
+        RVDK_MIRROR_OPENWRT_MS
+
+    [[ -n "$RVDK_MIRROR_DEBIAN" ]] && ! rvdk_validate_mirror_base "$RVDK_MIRROR_DEBIAN" && RVDK_MIRROR_DEBIAN=""
+    [[ -n "$RVDK_MIRROR_DEBIAN_SECURITY" ]] && ! rvdk_validate_mirror_base "$RVDK_MIRROR_DEBIAN_SECURITY" && RVDK_MIRROR_DEBIAN_SECURITY=""
+    [[ -n "$RVDK_MIRROR_UBUNTU_PORTS" ]] && ! rvdk_validate_mirror_base "$RVDK_MIRROR_UBUNTU_PORTS" && RVDK_MIRROR_UBUNTU_PORTS=""
+    [[ -n "$RVDK_MIRROR_UBUNTU" ]] && ! rvdk_validate_mirror_base "$RVDK_MIRROR_UBUNTU" && RVDK_MIRROR_UBUNTU=""
+    [[ -n "$RVDK_MIRROR_OPENWRT" ]] && ! rvdk_validate_mirror_base "$RVDK_MIRROR_OPENWRT" && RVDK_MIRROR_OPENWRT=""
+    return 0
+}
+
+rvdk_mirrors_save_cache() {
+    local mfile
+    mfile="$(rvdk_mirrors_env_path)"
+    local probed_at="${RVDK_MIRRORS_PROBED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)}"
+    rvdk_kv_write "$mfile" 0644 \
+        "Managed by RVDK (fastest-mirror probe cache; remove or run 'sudo rvdk mirrors probe' to re-probe)" \
+        "RVDK_MIRRORS_PROBED=${RVDK_MIRRORS_PROBED:-1}" \
+        "RVDK_MIRRORS_SCHEME=${RVDK_MIRRORS_SCHEME:-https}" \
+        "RVDK_MIRRORS_PROBED_AT=${probed_at}" \
+        "RVDK_MIRROR_DEBIAN=${RVDK_MIRROR_DEBIAN:-}" \
+        "RVDK_MIRROR_DEBIAN_MS=${RVDK_MIRROR_DEBIAN_MS:-}" \
+        "RVDK_MIRROR_DEBIAN_SECURITY=${RVDK_MIRROR_DEBIAN_SECURITY:-}" \
+        "RVDK_MIRROR_DEBIAN_SECURITY_MS=${RVDK_MIRROR_DEBIAN_SECURITY_MS:-}" \
+        "RVDK_MIRROR_UBUNTU_PORTS=${RVDK_MIRROR_UBUNTU_PORTS:-}" \
+        "RVDK_MIRROR_UBUNTU_PORTS_MS=${RVDK_MIRROR_UBUNTU_PORTS_MS:-}" \
+        "RVDK_MIRROR_UBUNTU=${RVDK_MIRROR_UBUNTU:-}" \
+        "RVDK_MIRROR_UBUNTU_MS=${RVDK_MIRROR_UBUNTU_MS:-}" \
+        "RVDK_MIRROR_OPENWRT=${RVDK_MIRROR_OPENWRT:-}" \
+        "RVDK_MIRROR_OPENWRT_MS=${RVDK_MIRROR_OPENWRT_MS:-}"
+}
+
+# Concurrently probe verified mirror candidates for <family> over <scheme>
+# (https|http) and print "<fastest_base> <elapsed_ms>" on stdout.
+# For APT families, fetches <probe_rel_path> (e.g. dists/trixie/InRelease) and
+# validates HTTP 200 + PGP-signed InRelease header + target architecture so
+# broken mirrors, 404s, and captive portals are rejected.
+# Usage: rvdk_probe_fastest_mirror <family> <scheme> [probe_rel_path] [arch]
+rvdk_probe_fastest_mirror() {
+    local family="${1:-}"
+    local scheme="${2:-https}"
+    local probe_rel="${3:-}"
+    local target_arch="${4:-}"
+
+    [[ "$scheme" == "https" || "$scheme" == "http" ]] || return 1
+
+    if [[ -z "$probe_rel" ]]; then
+        case "$family" in
+            debian)          probe_rel="dists/trixie/InRelease" ;;
+            debian-security) probe_rel="dists/trixie-security/InRelease" ;;
+            ubuntu-ports)    probe_rel="dists/noble/InRelease" ;;
+            ubuntu)          probe_rel="dists/noble/InRelease" ;;
+            openwrt)         probe_rel="releases/" ;;
+            *)               return 1 ;;
+        esac
+    fi
+    probe_rel="${probe_rel#/}"
+
+    local probe_tool=""
+    if command -v curl >/dev/null 2>&1; then
+        probe_tool="curl"
+    elif command -v wget >/dev/null 2>&1; then
+        probe_tool="wget"
+    else
+        return 1
+    fi
+
+    local probe_timeout="${RVDK_MIRROR_PROBE_TIMEOUT:-3}"
+    if [[ ! "$probe_timeout" =~ ^[0-9]+$ ]] || (( probe_timeout < 1 || probe_timeout > 15 )); then
+        probe_timeout=3
+    fi
+    local connect_timeout=2
+    (( probe_timeout < connect_timeout )) && connect_timeout="$probe_timeout"
+
+    local -a candidates=()
+    local _c
+    while IFS= read -r _c; do
+        [[ -n "$_c" ]] && candidates+=("$_c")
+    done < <(rvdk_mirror_candidates_for "$family")
+    (( ${#candidates[@]} > 0 )) || return 1
+
+    local probe_dir=""
+    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/.rvdk-mprobe.XXXXXX")" || return 1
+
+    local is_apt_family="true"
+    [[ "$family" == "openwrt" ]] && is_apt_family="false"
+
+    local -a pids=()
+    local idx=0 cand
+    for cand in "${candidates[@]}"; do
+        idx=$(( idx + 1 ))
+        (
+            local url="${scheme}://${cand}/${probe_rel}"
+            local body_file="${probe_dir}/body_${idx}"
+            local ok_file="${probe_dir}/ok_${idx}"
+            local code="" elapsed=""
+            if [[ "$probe_tool" == "curl" ]]; then
+                local meta=""
+                if [[ "$is_apt_family" == "true" ]]; then
+                    meta="$(LC_ALL=C curl -fsSL --connect-timeout "$connect_timeout" --max-time "$probe_timeout" -o "$body_file" -w '%{http_code} %{time_total}' "$url" 2>/dev/null || true)"
+                else
+                    meta="$(LC_ALL=C curl -fsSIL --connect-timeout "$connect_timeout" --max-time "$probe_timeout" -o /dev/null -w '%{http_code} %{time_total}' "$url" 2>/dev/null || true)"
+                fi
+                code="${meta%% *}"
+                elapsed="${meta#* }"
+            else
+                local t0="" t1=""
+                t0="${EPOCHREALTIME:-$(date +%s 2>/dev/null || echo 0)}"
+                if [[ "$is_apt_family" == "true" ]]; then
+                    if wget -q -T "$probe_timeout" --tries=1 -O "$body_file" "$url" 2>/dev/null; then
+                        code="200"
+                    fi
+                else
+                    if wget -q --spider -T "$probe_timeout" --tries=1 "$url" 2>/dev/null; then
+                        code="200"
+                    fi
+                fi
+                t1="${EPOCHREALTIME:-$(date +%s 2>/dev/null || echo 0)}"
+                elapsed="$(LC_ALL=C awk -v a="$t0" -v b="$t1" 'BEGIN { d = (b + 0) - (a + 0); if (d < 0.001) d = 0.001; printf "%.6f\n", d }')"
+            fi
+
+            if [[ "$code" == "200" && "$elapsed" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+                local body_ok="true"
+                if [[ "$is_apt_family" == "true" ]]; then
+                    if [[ ! -s "$body_file" ]] || ! awk 'NR <= 5 && index($0, "BEGIN PGP SIGNED MESSAGE") { ok = 1; exit } END { exit !ok }' "$body_file" 2>/dev/null; then
+                        body_ok="false"
+                    elif [[ -n "$target_arch" ]] && grep -q '^Architectures:' "$body_file" 2>/dev/null; then
+                        if ! awk -v a="$target_arch" '/^Architectures:/ { for (i = 2; i <= NF; i++) if ($i == a) found = 1; exit } END { exit !found }' "$body_file" 2>/dev/null; then
+                            body_ok="false"
+                        fi
+                    fi
+                fi
+                if [[ "$body_ok" == "true" ]]; then
+                    printf '%s %s\n' "$elapsed" "$cand" > "$ok_file"
+                fi
+            fi
+        ) &
+        pids+=("$!")
+    done
+
+    local _pid
+    for _pid in ${pids[@]+"${pids[@]}"}; do
+        wait "$_pid" 2>/dev/null || true
+    done
+
+    local best_line=""
+    if compgen -G "${probe_dir}/ok_*" >/dev/null 2>&1; then
+        best_line="$(LC_ALL=C sort -k1,1g "${probe_dir}"/ok_* 2>/dev/null | head -n 1 || true)"
+    fi
+    rm -rf "$probe_dir" 2>/dev/null || true
+
+    [[ -n "$best_line" ]] || return 1
+
+    local best_sec="${best_line%% *}"
+    local best_mirror="${best_line#* }"
+    rvdk_validate_mirror_base "$best_mirror" || return 1
+
+    local best_ms=""
+    best_ms="$(LC_ALL=C awk -v s="$best_sec" 'BEGIN { ms = int((s * 1000) + 0.5); if (ms < 1) ms = 1; printf "%d\n", ms }')"
+    printf '%s %s\n' "$best_mirror" "$best_ms"
+    return 0
 }
 
 # Pure-Bash RFC 8259 JSON string escaper (emits quoted JSON string without
@@ -1060,4 +1434,32 @@ rvdk_json_escape() {
     s="${s//$'\b'/\\b}"
     s="${s//$'\f'/\\f}"
     printf '"%s"' "$s"
+}
+
+# Unmask one or more systemd units when masked (e.g., after a role/edition flip)
+# and reload systemd so subsequent enable/start calls succeed cleanly.
+# No-op with zero mutating systemctl calls when no target unit is masked.
+# Usage: rvdk_unmask_units <unit> [unit...]
+rvdk_unmask_units() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    local _u _state _unmasked=0
+    for _u in "$@"; do
+        [[ -n "$_u" ]] || continue
+        _state="$(systemctl is-enabled "$_u" 2>/dev/null || true)"
+        if [[ "$_state" == "masked" ]] \
+            || { [[ -L "/etc/systemd/system/${_u}" ]] && [[ "$(readlink "/etc/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+            systemctl unmask "$_u" >/dev/null 2>&1 || true
+            log_ok "Unmasked ${_u}"
+            _unmasked=1
+        elif [[ "$_state" == "masked-runtime" ]] \
+            || { [[ -L "/run/systemd/system/${_u}" ]] && [[ "$(readlink "/run/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+            systemctl unmask --runtime "$_u" >/dev/null 2>&1 || true
+            log_ok "Unmasked ${_u} (runtime)"
+            _unmasked=1
+        fi
+    done
+    if (( _unmasked > 0 )); then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    return 0
 }

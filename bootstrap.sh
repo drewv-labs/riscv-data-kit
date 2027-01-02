@@ -10,6 +10,7 @@
 #   sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|reset|uninstall] [--deeptune] [--tune data|ai|iot] [--stage-dir <dir>] [--no-apt-update] [--with-tailscale] [--noprogbar]
 #   rvdk branch
 #   rvdk kit [status|--refresh|--env]
+#   sudo rvdk mirrors [status|probe] [--first-boot]
 #   sudo rvdk cpugov [eco|perf|status] [--persist|--ephemeral]
 #   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
 #   sudo rvdk quirk <name|list> [off|on|toggle|status]
@@ -80,6 +81,11 @@ if [[ $# -gt 0 ]]; then
             cpugov)
                 case "${2:-status}" in
                     status|--status|--json|-h|--help|help) NEED_ROOT="false" ;;
+                esac
+                ;;
+            mirrors|mirror)
+                case "${2:-status}" in
+                    status|--status|-h|--help|help) NEED_ROOT="false" ;;
                 esac
                 ;;
             quirk|quirks)
@@ -355,6 +361,7 @@ Usage:
   sudo rvdk [day0|bsp|os|deeptune|storage|postgresql|mods/*|utils/purge-user.sh|update|reset|uninstall] [flags]
   rvdk branch
   rvdk kit [status|--refresh|--env]
+  sudo rvdk mirrors [status|probe] [--first-boot]
   sudo rvdk storage [status|grow|shrink|autotune] [--lv <name>] [--gb <N>|--mb <N>]
   sudo rvdk cpugov [eco|perf|status] [--persist|--ephemeral] [--json]
   sudo rvdk quirk <name|list> [toggle|off|on|status] [--ephemeral|--persist]
@@ -371,6 +378,7 @@ Core Commands:
   deeptune [--tune <t>]    Run multi-layer headless DeepTune (`os` -> `bsp` -> `boards`)
                            Tunes: `data` (default) | `ai` | `iot`, or `rvdk deeptune status`
   kit [status|--refresh]   Inspect or refresh cached hardware/OS Kit (`/etc/rvdk/kit.env`)
+  mirrors [status|probe]   Inspect or re-probe fastest signed HTTPS package mirrors (`/etc/rvdk/mirrors.env`)
   storage <subcmd> [...]   Live LVM capacity manager (`status`, `grow`, `shrink`, `autotune`)
   cpugov <eco|perf|status> Toggle CPU frequency governor (`eco`=schedutil/dynamic, `perf`=performance, `status`)
   quirk <name|list> [...]  Toggle board-specific hardware quirks (`boards/<board>/quirks/`)
@@ -393,6 +401,7 @@ Day-0 / OS / BSP Stage Flags:
       --debloat-only       Execute headless target, snapd & GUI purge only (OS stage)
       --keep-gui           Preserve graphical target & desktop packages (OS stage)
       --keep-mirrors       Preserve existing APT/NTP/registry mirror configs (OS/BSP stage)
+      --reprobe-mirrors    Force a fresh fastest-mirror probe even if cached (OS/BSP stage)
       --skip-locale        Skip en_US.UTF-8 locale generation (OS stage)
       --skip-net-guard     Skip rvdk-net-guard IPv4 IP-options & MPTCP lockdown (OS stage)
       --distro <flavor>    Override APT OS flavor (debian|ubuntu|bianbu|auto) (OS stage)
@@ -613,6 +622,106 @@ if [[ "${1:-}" == "cpugov" ]]; then
     CPUGOV_SCRIPT="${SRC_ROOT}/utils/cpugov.sh"
     [[ ! -f "$CPUGOV_SCRIPT" ]] && log_fatal "CPU governor utility script not found: ${CPUGOV_SCRIPT}"
     exec bash "$CPUGOV_SCRIPT" "$@"
+fi
+
+# 2.3c `rvdk mirrors [status|probe]`
+if [[ "${1:-}" == "mirrors" || "${1:-}" == "mirror" ]]; then
+    shift
+    _MIRRORS_ACTION="status"
+    _MIRRORS_FIRST_BOOT="false"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            status|--status|show) _MIRRORS_ACTION="status"; shift ;;
+            probe|--probe|reprobe|--reprobe) _MIRRORS_ACTION="probe"; shift ;;
+            --first-boot) _MIRRORS_FIRST_BOOT="true"; shift ;;
+            -h|--help|help)
+                cat <<'EOF'
+Usage:
+  rvdk mirrors [status]                Show cached fastest-mirror probe results (/etc/rvdk/mirrors.env)
+  sudo rvdk mirrors probe              Re-probe fastest signed HTTPS mirrors and update package sources
+  sudo rvdk mirrors probe --first-boot Probe only when /etc/rvdk/mirrors.env is absent (offline-safe)
+EOF
+                exit 0
+                ;;
+            *) log_fatal "Unknown 'rvdk mirrors' option: $1 (try 'rvdk mirrors --help')" ;;
+        esac
+    done
+
+    if [[ "$_MIRRORS_ACTION" == "status" ]]; then
+        _mfile="$(rvdk_mirrors_env_path)"
+        rvdk_mirrors_load_cache || true
+        printf "\033[1;36m[RVDK:MIRRORS]\033[0m Fastest-Mirror Probe State\n"
+        printf "  • Cache File       : %s (%s)\n" "$_mfile" "$([[ "${RVDK_MIRRORS_PROBED:-0}" == "1" ]] && echo "probed" || echo "not yet probed")"
+        if [[ "${RVDK_MIRRORS_PROBED:-0}" == "1" ]]; then
+            printf "  • Scheme / Probed  : %s (%s)\n" "${RVDK_MIRRORS_SCHEME:-https}" "${RVDK_MIRRORS_PROBED_AT:-unknown}"
+            [[ -n "${RVDK_MIRROR_DEBIAN:-}" ]] && printf "  • debian           : %s://%s (%sms)\n" "${RVDK_MIRRORS_SCHEME:-https}" "$RVDK_MIRROR_DEBIAN" "${RVDK_MIRROR_DEBIAN_MS:-?}"
+            [[ -n "${RVDK_MIRROR_DEBIAN_SECURITY:-}" ]] && printf "  • debian-security  : %s://%s (%sms)\n" "${RVDK_MIRRORS_SCHEME:-https}" "$RVDK_MIRROR_DEBIAN_SECURITY" "${RVDK_MIRROR_DEBIAN_SECURITY_MS:-?}"
+            [[ -n "${RVDK_MIRROR_UBUNTU_PORTS:-}" ]] && printf "  • ubuntu-ports     : %s://%s (%sms)\n" "${RVDK_MIRRORS_SCHEME:-https}" "$RVDK_MIRROR_UBUNTU_PORTS" "${RVDK_MIRROR_UBUNTU_PORTS_MS:-?}"
+            [[ -n "${RVDK_MIRROR_UBUNTU:-}" ]] && printf "  • ubuntu           : %s://%s (%sms)\n" "${RVDK_MIRRORS_SCHEME:-https}" "$RVDK_MIRROR_UBUNTU" "${RVDK_MIRROR_UBUNTU_MS:-?}"
+            [[ -n "${RVDK_MIRROR_OPENWRT:-}" ]] && printf "  • openwrt          : %s://%s (%sms)\n" "${RVDK_MIRRORS_SCHEME:-https}" "$RVDK_MIRROR_OPENWRT" "${RVDK_MIRROR_OPENWRT_MS:-?}"
+        fi
+        exit 0
+    fi
+
+    _escalate_root_if_needed
+    rvdk_sync_cold_clock
+    if [[ -f "${SRC_ROOT}/lib/apt.sh" ]]; then
+        # shellcheck source=src/lib/apt.sh
+        source "${SRC_ROOT}/lib/apt.sh"
+    fi
+
+    if command -v apt-get >/dev/null 2>&1 && typeset -f rvdk_apt_normalize_mirrors >/dev/null 2>&1; then
+        if [[ "$_MIRRORS_FIRST_BOOT" == "true" ]]; then
+            rvdk_apt_normalize_mirrors --first-boot
+        else
+            rvdk_apt_normalize_mirrors --reprobe
+        fi
+        exit 0
+    fi
+
+    # OpenWrt package feed fastest-mirror probe fallback
+    _owrt_scheme="http"
+    [[ -s /etc/ssl/certs/ca-certificates.crt || -s /etc/ssl/certs/ca-bundle.crt ]] && _owrt_scheme="https"
+    rvdk_mirrors_load_cache || true
+    if [[ "$_MIRRORS_FIRST_BOOT" == "true" && "${RVDK_MIRRORS_PROBED:-0}" == "1" && -n "${RVDK_MIRROR_OPENWRT:-}" ]]; then
+        log_skip "OpenWrt mirrors already probed ($(rvdk_mirrors_env_path))"
+        exit 0
+    fi
+    _owrt_has_feeds="false"
+    for _of in /etc/opkg/distfeeds.conf /etc/opkg/customfeeds.conf /etc/apk/repositories; do
+        [[ -f "$_of" ]] && _owrt_has_feeds="true"
+    done
+    if [[ "$_owrt_has_feeds" == "true" ]]; then
+        _opres=""
+        if _opres="$(rvdk_probe_fastest_mirror openwrt "$_owrt_scheme" "releases/")"; then
+            RVDK_MIRROR_OPENWRT="${_opres%% *}"
+            RVDK_MIRROR_OPENWRT_MS="${_opres#* }"
+            RVDK_MIRRORS_PROBED="1"
+            RVDK_MIRRORS_SCHEME="$_owrt_scheme"
+            RVDK_MIRRORS_PROBED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+            rvdk_mirrors_save_cache
+            log_ok "Probed fastest OpenWrt mirror: ${_owrt_scheme}://${RVDK_MIRROR_OPENWRT} (${RVDK_MIRROR_OPENWRT_MS}ms)"
+            _owrt_re="$(rvdk_known_mirror_bases_regex openwrt)"
+            for _of in /etc/opkg/distfeeds.conf /etc/opkg/customfeeds.conf /etc/apk/repositories; do
+                [[ -f "$_of" ]] || continue
+                _rendered_of="$(sed -E "/^[[:space:]]*#/! s@https?://(${_owrt_re})([[:space:]/]|$)@${_owrt_scheme}://${RVDK_MIRROR_OPENWRT}\\2@g" "$_of")"
+                if ! printf '%s\n' "$_rendered_of" | cmp -s - "$_of" 2>/dev/null; then
+                    mkdir -p /var/lib/rvdk/backups/openwrt
+                    [[ -f "/var/lib/rvdk/backups/openwrt/$(basename "$_of").orig" ]] || cp -a "$_of" "/var/lib/rvdk/backups/openwrt/$(basename "$_of").orig" 2>/dev/null || true
+                    printf '%s\n' "$_rendered_of" | rvdk_atomic_write "$_of" 0644
+                    log_ok "Updated ${_of} -> ${_owrt_scheme}://${RVDK_MIRROR_OPENWRT}"
+                fi
+            done
+        elif [[ "$_MIRRORS_FIRST_BOOT" == "true" ]]; then
+            log_warn "First-boot OpenWrt mirror probe unreachable (offline); leaving feeds unchanged"
+        else
+            log_warn "OpenWrt mirror probe unreachable (offline); leaving feeds unchanged"
+        fi
+        exit 0
+    fi
+
+    log_skip "No supported APT or OpenWrt package manager detected on $(uname -s)"
+    exit 0
 fi
 
 # 2.4 `rvdk quirk <name|list> [args...]`
@@ -950,6 +1059,14 @@ while [[ $# -gt 0 ]]; do
                 OS_STAGE_ARGS+=("--keep-mirrors")
             else
                 FORWARD_ARGS+=("--keep-mirrors")
+            fi
+            shift ;;
+        --reprobe-mirrors)
+            export RVDK_REPROBE_MIRRORS="1"
+            if [[ "$IS_CORE_STAGE" == "true" ]]; then
+                OS_STAGE_ARGS+=("--reprobe-mirrors")
+            else
+                FORWARD_ARGS+=("--reprobe-mirrors")
             fi
             shift ;;
         --skip-net-guard)

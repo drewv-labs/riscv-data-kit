@@ -30,8 +30,8 @@ Vendor RISC-V OS images frequently ship with desktop GUI bloat, plain-HTTP regio
 
 ### **Layer 1 — OS Normalization (`src/os/`):** 
 Converges Debian, Ubuntu, Bianbu, and OpenWrt root filesystems into lean, headless server/router baselines (and skips cleanly on RTOS/nommu targets such as `esp-idf`, `nuttx`, `buildroot`, and `linux-nommu`). 
-* Canonical US-first signed HTTPS package mirror normalization (`deb.debian.org`, `security.debian.org`, `ports.ubuntu.com`, `downloads.openwrt.org`) & factory PyPI/npm/cargo/DNS touch-plane hygiene (`--keep-mirrors` opt-out)
-* Cold-RTC clock skew recovery (HTTP `Date:` step) & US-first persistent NTP (`systemd-timesyncd` / `chrony` / `sysntpd`) for batteryless SBCs
+* First-run parallel fastest-mirror probing & signed HTTPS package mirror convergence (persisted in `/etc/rvdk/mirrors.env`, global GeoDNS/CDN fallback when offline) & factory PyPI/npm/cargo/DNS touch-plane hygiene (`--keep-mirrors` opt-out, `--reprobe-mirrors` / `rvdk mirrors probe`)
+* Cold-RTC clock skew recovery (HTTP `Date:` step) & GeoDNS persistent NTP (`systemd-timesyncd` / `chrony` / `sysntpd`) for batteryless SBCs
 * Non-interactive operator account provisioning with SSH `authorized_keys` inheritance
 * Optional `NOPASSWD` sudoers drop-in (`visudo -cf` verified)
 * UTF-8 locales & RFC-1123 hostnames (systemd & OpenWrt UCI)

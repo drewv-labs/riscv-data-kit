@@ -92,6 +92,7 @@ if ! typeset -f rvdk_sudo_preserve >/dev/null 2>&1; then
             RVDK_PROGBAR_SESSION
             RVDK_PROG_BASE
             RVDK_PROG_SPAN
+            RVDK_REPROBE_MIRRORS
             RVDK_SECONDARY_NIC
             RVDK_SKIP_NET_GUARD
             RVDK_SOC

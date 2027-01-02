@@ -85,6 +85,27 @@ if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
                 log_fatal "Neither sha256sum nor shasum is installed for cryptographic verification."
             fi
         }
+        rvdk_unmask_units() {
+            command -v systemctl >/dev/null 2>&1 || return 0
+            local _u _state _unmasked=0
+            for _u in "$@"; do
+                [[ -n "$_u" ]] || continue
+                _state="$(systemctl is-enabled "$_u" 2>/dev/null || true)"
+                if [[ "$_state" == "masked" ]] \
+                    || { [[ -L "/etc/systemd/system/${_u}" ]] && [[ "$(readlink "/etc/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u}"
+                    _unmasked=1
+                elif [[ "$_state" == "masked-runtime" ]] \
+                    || { [[ -L "/run/systemd/system/${_u}" ]] && [[ "$(readlink "/run/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask --runtime "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u} (runtime)"
+                    _unmasked=1
+                fi
+            done
+            (( _unmasked > 0 )) && systemctl daemon-reload >/dev/null 2>&1 || true
+            return 0
+        }
     fi
 fi
 if [[ -z "${_RVDK_KIT_SH_LOADED:-}" ]]; then
@@ -136,6 +157,8 @@ Options:
   --allow-remote-sha256              Trust same-origin .sha256 sidecar when --bundle-sha256 is unset
   --soc <vendor/soc>                 Explicit SoC target override
   --board <vendor/board>             Explicit board target override
+  --disable                          Stop & disable PostgreSQL services and reclaim static HugePages
+  --reclaim-hugepages                Remove RVDK HugePages sysctl drop-in and set vm.nr_hugepages=0
   --no-apt-update                    Skip redundant apt-get update calls
   --noprogbar                        Disable persistent bottom progress bar
   -h, --help                         Show this help message and exit
@@ -174,6 +197,8 @@ CLI_SOC=""
 CLI_BOARD=""
 EXPLICIT_DATA_MOUNT=""
 TABLESPACE_SPECS=()
+MODE_DISABLE="false"
+MODE_RECLAIM_HUGEPAGES="false"
 
 _require_arg() {
     [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."
@@ -208,6 +233,10 @@ while [[ $# -gt 0 ]]; do
             _require_arg "$1" "${2:-}"; CLI_SOC="$2"; shift 2 ;;
         --board)
             _require_arg "$1" "${2:-}"; CLI_BOARD="$2"; shift 2 ;;
+        --disable)
+            MODE_DISABLE="true"; shift ;;
+        --reclaim-hugepages)
+            MODE_RECLAIM_HUGEPAGES="true"; shift ;;
         --no-apt-update|--skip-apt-update)
             export RVDK_NO_APT_UPDATE="1"; shift ;;
         --noprogbar|--no-progbar)
@@ -218,6 +247,74 @@ while [[ $# -gt 0 ]]; do
             log_fatal "Unknown argument: $1 (try --help)" ;;
     esac
 done
+
+_pg_reclaim_hugepages() {
+    local hp_conf="/etc/sysctl.d/90-rvdk-pg18-hugepages.conf"
+    local changed="false"
+    if [[ -f "$hp_conf" ]]; then
+        rm -f "$hp_conf"
+        changed="true"
+    fi
+    if [[ -e /proc/sys/vm/nr_hugepages ]]; then
+        local cur_hp=""
+        cur_hp="$(awk '/^HugePages_Total:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+        [[ "$cur_hp" =~ ^[0-9]+$ ]] || cur_hp=0
+        if (( cur_hp > 0 )) || [[ "$changed" == "true" ]]; then
+            sysctl -w vm.nr_hugepages=0 >/dev/null 2>&1 || true
+            changed="true"
+        fi
+    fi
+    if [[ "$changed" == "true" ]]; then
+        log_ok "Reclaimed static 2MB HugePages (removed 90-rvdk-pg18-hugepages.conf & vm.nr_hugepages=0)"
+    else
+        log_skip "Static 2MB HugePages already reclaimed"
+    fi
+}
+
+_pg_disable_services() {
+    local changed="false"
+    local -a pg_units=()
+    if command -v systemctl >/dev/null 2>&1; then
+        local _u
+        while IFS= read -r _u; do
+            [[ -n "$_u" ]] && pg_units+=("$_u")
+        done < <(
+            {
+                systemctl list-units --plain --type=service --all --no-legend 'postgresql@*.service' 2>/dev/null | awk '{print $1}' || true
+                systemctl list-unit-files --no-legend 'postgresql@*.service' 2>/dev/null | awk '{print $1}' || true
+                printf '%s\n' "postgresql@${PG_VERSION}-main.service"
+            } | awk 'NF && !seen[$0]++'
+        )
+        local _st
+        for _u in "${pg_units[@]}"; do
+            _st="$(systemctl is-enabled "$_u" 2>/dev/null || true)"
+            if systemctl is-active --quiet "$_u" 2>/dev/null || [[ "$_st" == "enabled" ]]; then
+                systemctl disable --now "$_u" >/dev/null 2>&1 || systemctl stop "$_u" >/dev/null 2>&1 || true
+                changed="true"
+            fi
+        done
+        _st="$(systemctl is-enabled postgresql.service 2>/dev/null || true)"
+        if systemctl is-active --quiet postgresql.service 2>/dev/null || [[ "$_st" == "enabled" ]]; then
+            systemctl disable --now postgresql.service >/dev/null 2>&1 || true
+            changed="true"
+        fi
+    fi
+    if [[ "$changed" == "true" ]]; then
+        log_ok "Stopped & disabled PostgreSQL services"
+    else
+        log_skip "PostgreSQL services already stopped and disabled"
+    fi
+}
+
+if [[ "$MODE_DISABLE" == "true" ]]; then
+    _pg_disable_services
+    _pg_reclaim_hugepages
+    exit 0
+fi
+if [[ "$MODE_RECLAIM_HUGEPAGES" == "true" ]]; then
+    _pg_reclaim_hugepages
+    exit 0
+fi
 
 if [[ "$FORCE_BUILD" == "true" && "$PREBUILT_ONLY" == "true" ]]; then
     log_fatal "Conflicting options: --force-build and --prebuilt-only cannot be used together."
@@ -1134,18 +1231,26 @@ fi
 
 PG_GID="$(getent group postgres | cut -d: -f3)"
 HP_SYSCTL="/etc/sysctl.d/90-rvdk-pg18-hugepages.conf"
-WANT_HP_SYSCTL="vm.nr_hugepages = ${HUGEPAGES_2MB}
-vm.hugetlb_shm_group = ${PG_GID}"
-
 HP_CHANGED="false"
-if ! printf '%s\n' "$WANT_HP_SYSCTL" | cmp -s - "$HP_SYSCTL" 2>/dev/null; then
-    printf '%s\n' "$WANT_HP_SYSCTL" | rvdk_atomic_write "$HP_SYSCTL" 0644
-    sysctl -p "$HP_SYSCTL" >/dev/null 2>&1 || true
-    HP_CHANGED="true"
-fi
-ALLOC_HP="$(awk '/^HugePages_Total:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
-if (( ALLOC_HP < HUGEPAGES_2MB )); then
-    log_warn "Kernel allocated ${ALLOC_HP}/${HUGEPAGES_2MB} 2MB HugePages due to live RAM fragmentation; huge_pages=try will fall back gracefully until next reboot."
+if [[ -e /proc/sys/vm/nr_hugepages ]]; then
+    WANT_HP_SYSCTL="vm.nr_hugepages = ${HUGEPAGES_2MB}
+vm.hugetlb_shm_group = ${PG_GID}"
+    if ! printf '%s\n' "$WANT_HP_SYSCTL" | cmp -s - "$HP_SYSCTL" 2>/dev/null; then
+        printf '%s\n' "$WANT_HP_SYSCTL" | rvdk_atomic_write "$HP_SYSCTL" 0644
+        sysctl -p "$HP_SYSCTL" >/dev/null 2>&1 || true
+        HP_CHANGED="true"
+    fi
+    ALLOC_HP="$(awk '/^HugePages_Total:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+    [[ "$ALLOC_HP" =~ ^[0-9]+$ ]] || ALLOC_HP=0
+    if (( ALLOC_HP < HUGEPAGES_2MB )); then
+        log_warn "Kernel allocated ${ALLOC_HP}/${HUGEPAGES_2MB} 2MB HugePages due to live RAM fragmentation; huge_pages=try will fall back gracefully until next reboot."
+    fi
+else
+    if [[ -f "$HP_SYSCTL" ]]; then
+        rm -f "$HP_SYSCTL"
+        log_ok "Removed stale HugePages sysctl drop-in (${HP_SYSCTL}; kernel lacks CONFIG_HUGETLBFS)"
+    fi
+    log_skip "Kernel $(uname -r) lacks CONFIG_HUGETLBFS (/proc/sys/vm/nr_hugepages absent); skipping static 2MB HugePages (huge_pages=try)"
 fi
 
 HBA_FILE="/etc/postgresql/${PG_VERSION}/main/pg_hba.conf"
@@ -1212,6 +1317,7 @@ if [[ -d /etc/needrestart ]] || dpkg-query -W -f='${Status}\n' needrestart 2>/de
 fi
 
 # 6. Zero-Disruption Cluster Activation (restart ONLY when required)
+rvdk_unmask_units postgresql.service "$PG_UNIT"
 systemctl enable postgresql >/dev/null 2>&1 || true
 
 if ! systemctl is-active --quiet "$PG_UNIT" 2>/dev/null; then

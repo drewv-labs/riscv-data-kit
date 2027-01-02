@@ -63,6 +63,27 @@ if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
             [[ -n "$_own" ]] && chown "$_own" "$_tmp"
             mv -f "$_tmp" "$_dst"
         }
+        rvdk_unmask_units() {
+            command -v systemctl >/dev/null 2>&1 || return 0
+            local _u _state _unmasked=0
+            for _u in "$@"; do
+                [[ -n "$_u" ]] || continue
+                _state="$(systemctl is-enabled "$_u" 2>/dev/null || true)"
+                if [[ "$_state" == "masked" ]] \
+                    || { [[ -L "/etc/systemd/system/${_u}" ]] && [[ "$(readlink "/etc/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u}"
+                    _unmasked=1
+                elif [[ "$_state" == "masked-runtime" ]] \
+                    || { [[ -L "/run/systemd/system/${_u}" ]] && [[ "$(readlink "/run/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask --runtime "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u} (runtime)"
+                    _unmasked=1
+                fi
+            done
+            (( _unmasked > 0 )) && systemctl daemon-reload >/dev/null 2>&1 || true
+            return 0
+        }
     fi
 fi
 if [[ -z "${_RVDK_APT_SH_LOADED:-}" ]]; then
@@ -95,6 +116,7 @@ Options:
   --mqtt-password-file <path> Read password for --mqtt-user from file (avoids argv exposure)
   --allow-anonymous           Explicitly permit unauthenticated clients on non-loopback --bind
   --data-mount <path>         Optional NVMe mount root for persistence directory
+  --disable                   Stop & disable mosquitto.service
   --no-apt-update             Skip redundant apt-get update calls
   --noprogbar                 Disable persistent bottom progress bar
   -h, --help                  Show this help message and exit
@@ -119,6 +141,7 @@ MQTT_USER="${MQTT_USER:-}"
 MQTT_PASSWORD="${MQTT_PASSWORD:-}"
 MQTT_PASSWORD_FILE="${MQTT_PASSWORD_FILE:-}"
 EXPLICIT_DATA_MOUNT=""
+MODE_DISABLE="false"
 
 _require_arg() {
     [[ -z "${2:-}" || "${2:-}" == -* ]] && log_fatal "Option '$1' requires an argument."
@@ -134,12 +157,28 @@ while [[ $# -gt 0 ]]; do
         --mqtt-password)                    [[ -z "${2:-}" ]] && log_fatal "Option '$1' requires an argument."; MQTT_PASSWORD="$2"; shift 2 ;;
         --mqtt-password-file)               _require_arg "$1" "${2:-}"; MQTT_PASSWORD_FILE="$2"; shift 2 ;;
         --data-mount)                       _require_arg "$1" "${2:-}"; EXPLICIT_DATA_MOUNT="$2"; shift 2 ;;
+        --disable)                          MODE_DISABLE="true"; shift ;;
         --no-apt-update|--skip-apt-update)  export RVDK_NO_APT_UPDATE="1"; shift ;;
         --noprogbar|--no-progbar)           export RVDK_NO_PROGBAR="1"; shift ;;
         -h|--help)                          usage; exit 0 ;;
         *)                                  log_fatal "Unknown argument: $1 (try --help)" ;;
     esac
 done
+
+_mosquitto_disable_service() {
+    if command -v systemctl >/dev/null 2>&1 \
+        && { systemctl is-active --quiet mosquitto.service 2>/dev/null || systemctl is-enabled --quiet mosquitto.service 2>/dev/null; }; then
+        systemctl disable --now mosquitto.service >/dev/null 2>&1 || true
+        log_ok "Stopped & disabled mosquitto.service"
+    else
+        log_skip "mosquitto.service already stopped and disabled"
+    fi
+}
+
+if [[ "$MODE_DISABLE" == "true" ]]; then
+    _mosquitto_disable_service
+    exit 0
+fi
 
 if [[ -n "$MQTT_PASSWORD_FILE" ]]; then
     [[ -r "$MQTT_PASSWORD_FILE" ]] || log_fatal "Cannot read --mqtt-password-file '${MQTT_PASSWORD_FILE}'."
@@ -314,6 +353,7 @@ set_tcp_nodelay true
 
 _activate_mosquitto() {
     local action="$1"
+    rvdk_unmask_units mosquitto.service
     systemctl enable mosquitto.service >/dev/null 2>&1 || systemctl enable mosquitto >/dev/null 2>&1 || true
     systemctl reset-failed mosquitto.service 2>/dev/null || true
     if ! systemctl "$action" mosquitto.service; then

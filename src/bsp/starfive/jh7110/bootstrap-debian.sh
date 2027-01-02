@@ -6,7 +6,7 @@
 #              (VisionFive 2, VisionFive 2 Lite, Milk-V Mars, Orange Pi RV) on Debian:
 #              - Protects vendor U-Boot & DTB hooks (/etc/kernel/postinst.d/zz-u-boot-menu)
 #              - Migrates legacy StarFive snapshot/debian-ports & CN mirror sources
-#                onto signed US-first HTTPS Debian mirrors (`--with-vendor-repo`
+#                onto probed fastest signed HTTPS Debian mirrors (`--with-vendor-repo`
 #                opt-in for StarFive's legacy vendor repository)
 #              - Purges Wayland/Weston/X11/GTK & unblocks t64 prior to full-upgrade
 #              - Persists primary wired NIC (eth0/end0) safely, masks sleep targets,
@@ -99,6 +99,7 @@ Options:
   --with-vendor-repo          Retain StarFive legacy Debian vendor repository if keyring exists
   --expose-kallsyms           Set kernel.kptr_restrict to 0 (exposes kernel symbols for perf; weakens KASLR)
   --keep-mirrors              Preserve existing APT mirror configuration
+  --reprobe-mirrors           Force a fresh parallel fastest-mirror probe
   --no-apt-update             Skip redundant apt-get update calls
   --noprogbar                 Disable persistent bottom progress bar
   -h, --help                  Show this help message and exit
@@ -116,6 +117,7 @@ while [[ $# -gt 0 ]]; do
         --with-vendor-repo)                WITH_VENDOR_REPO="true"; shift ;;
         --expose-kallsyms)                 EXPOSE_KALLSYMS="true"; shift ;;
         --keep-mirrors)                    export RVDK_KEEP_VENDOR_MIRRORS="1"; shift ;;
+        --reprobe-mirrors)                 export RVDK_REPROBE_MIRRORS="1"; shift ;;
         --no-apt-update|--skip-apt-update) export RVDK_NO_APT_UPDATE="1"; shift ;;
         --noprogbar|--no-progbar)          export RVDK_NO_PROGBAR="1"; shift ;;
         -h|--help)                         usage; exit 0 ;;
@@ -158,7 +160,7 @@ if [[ -f /etc/kernel/postinst.d/zz-u-boot-menu ]]; then
 fi
 rm -f /etc/kernel/postinst.d/zz-u-boot-menu.factory.bak 2>/dev/null || true
 
-# 2. Migrate Legacy StarFive Snapshot / debian-ports / CN Mirrors Over Signed US-First HTTPS
+# 2. Migrate Legacy StarFive Snapshot / debian-ports / CN Mirrors Over Fastest Signed HTTPS
 rvdk_prog 28 "JH7110 BSP: checking APT sources & keyring..."
 SNAPSHOT_MIGRATION="false"
 _snapshot_d_matches=()
@@ -203,10 +205,45 @@ if [[ "$SNAPSHOT_MIGRATION" == "true" ]]; then
     done
     rm -f /etc/apt/trusted.gpg.d/debian-ports* 2>/dev/null || true
 
-    NEW_SOURCES="deb [signed-by=${DEBIAN_KEYRING}] https://deb.debian.org/debian ${DEBIAN_SUITE} main contrib non-free non-free-firmware"
+    local_deb_base="deb.debian.org/debian"
+    local_deb_sec_base="security.debian.org/debian-security"
+    if typeset -f rvdk_mirrors_load_cache >/dev/null 2>&1 && typeset -f rvdk_probe_fastest_mirror >/dev/null 2>&1; then
+        rvdk_mirrors_load_cache || true
+        _jh_arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+        _jh_probed="false"
+        if [[ "${RVDK_REPROBE_MIRRORS:-0}" == "1" || "${RVDK_REPROBE_MIRRORS:-false}" == "true" || "${RVDK_MIRRORS_PROBED:-0}" != "1" || -z "${RVDK_MIRROR_DEBIAN:-}" ]]; then
+            _jh_res=""
+            if _jh_res="$(rvdk_probe_fastest_mirror debian https "dists/${DEBIAN_SUITE}/InRelease" "$_jh_arch")"; then
+                RVDK_MIRROR_DEBIAN="${_jh_res%% *}"
+                RVDK_MIRROR_DEBIAN_MS="${_jh_res#* }"
+                _jh_probed="true"
+            fi
+        fi
+        if [[ "$DEBIAN_SUITE" == "trixie" || "$DEBIAN_SUITE" == "testing" ]]; then
+            if [[ "${RVDK_REPROBE_MIRRORS:-0}" == "1" || "${RVDK_REPROBE_MIRRORS:-false}" == "true" || "${RVDK_MIRRORS_PROBED:-0}" != "1" || -z "${RVDK_MIRROR_DEBIAN_SECURITY:-}" ]]; then
+                _jh_sres=""
+                if _jh_sres="$(rvdk_probe_fastest_mirror debian-security https "dists/${DEBIAN_SUITE}-security/InRelease" "$_jh_arch")"; then
+                    RVDK_MIRROR_DEBIAN_SECURITY="${_jh_sres%% *}"
+                    RVDK_MIRROR_DEBIAN_SECURITY_MS="${_jh_sres#* }"
+                    _jh_probed="true"
+                fi
+            fi
+        fi
+        if [[ "$_jh_probed" == "true" ]]; then
+            RVDK_MIRRORS_PROBED="1"
+            RVDK_MIRRORS_SCHEME="https"
+            RVDK_MIRRORS_PROBED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+            rvdk_mirrors_save_cache
+            log_ok "Probed fastest Debian HTTPS mirror(s): debian=${RVDK_MIRROR_DEBIAN:-deb.debian.org/debian} (${RVDK_MIRROR_DEBIAN_MS:-?}ms)"
+        fi
+        [[ -n "${RVDK_MIRROR_DEBIAN:-}" ]] && local_deb_base="$RVDK_MIRROR_DEBIAN"
+        [[ -n "${RVDK_MIRROR_DEBIAN_SECURITY:-}" ]] && local_deb_sec_base="$RVDK_MIRROR_DEBIAN_SECURITY"
+    fi
+
+    NEW_SOURCES="deb [signed-by=${DEBIAN_KEYRING}] https://${local_deb_base} ${DEBIAN_SUITE} main contrib non-free non-free-firmware"
     if [[ "$DEBIAN_SUITE" == "trixie" || "$DEBIAN_SUITE" == "testing" ]]; then
-        NEW_SOURCES+=$'\n'"deb [signed-by=${DEBIAN_KEYRING}] https://deb.debian.org/debian ${DEBIAN_SUITE}-updates main contrib non-free non-free-firmware"
-        NEW_SOURCES+=$'\n'"deb [signed-by=${DEBIAN_KEYRING}] https://security.debian.org/debian-security ${DEBIAN_SUITE}-security main contrib non-free non-free-firmware"
+        NEW_SOURCES+=$'\n'"deb [signed-by=${DEBIAN_KEYRING}] https://${local_deb_base} ${DEBIAN_SUITE}-updates main contrib non-free non-free-firmware"
+        NEW_SOURCES+=$'\n'"deb [signed-by=${DEBIAN_KEYRING}] https://${local_deb_sec_base} ${DEBIAN_SUITE}-security main contrib non-free non-free-firmware"
     fi
     if [[ "$WITH_VENDOR_REPO" == "true" ]]; then
         if [[ -f /usr/share/keyrings/starfive-archive-keyring.gpg ]]; then
@@ -221,7 +258,7 @@ if [[ "$SNAPSHOT_MIGRATION" == "true" ]]; then
     apt-get clean
     RVDK_NO_APT_UPDATE="0" rvdk_apt_update
     rvdk_apt_ensure ca-certificates debian-archive-keyring
-    log_ok "Migrated legacy StarFive snapshot sources to signed US-first HTTPS (${DEBIAN_SUITE})"
+    log_ok "Migrated legacy StarFive snapshot sources to fastest signed HTTPS (${DEBIAN_SUITE} -> ${local_deb_base})"
 else
     declare -F rvdk_apt_normalize_mirrors >/dev/null 2>&1 && rvdk_apt_normalize_mirrors
 fi

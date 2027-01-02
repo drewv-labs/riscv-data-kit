@@ -23,8 +23,8 @@
         "      - If flashed with '--ssh-key auto': ssh ubuntu@<jupiter2-ip> (key-only).",
         "      - Factory password (ubuntu / ubuntu): use 'ssh -o ControlMaster=no ubuntu@<jupiter2-ip>'",
         "        to avoid OpenSSH ControlPersist latching force_pwchange after password update.",
-        "   3. Run RVDK Day-0 headless bootstrap (replaces USTC mirror with US-first",
-        "      HTTPS ports.ubuntu.com while preserving SpacemiT K3 PPA, strips desktop/snap",
+        "   3. Run RVDK Day-0 headless bootstrap (probes fastest signed HTTPS",
+        "      ubuntu-ports mirror on first run while preserving SpacemiT K3 PPA, strips desktop/snap",
         "      bloat, locks 8x X100 performance governor & unlocks X100 PMU counters):",
         "      curl -fsSL https://rvdk.drewv-labs.dev/bootstrap.sh | sudo bash -s -- --user rvadmin --hostname rv-jupiter2 --nopasswd",
         "======================================================================"

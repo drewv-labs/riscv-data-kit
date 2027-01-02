@@ -82,6 +82,27 @@ if [[ -z "${_RVDK_COMMON_SH_LOADED:-}" ]]; then
                 log_fatal "Neither sha256sum nor shasum is installed for cryptographic verification."
             fi
         }
+        rvdk_unmask_units() {
+            command -v systemctl >/dev/null 2>&1 || return 0
+            local _u _state _unmasked=0
+            for _u in "$@"; do
+                [[ -n "$_u" ]] || continue
+                _state="$(systemctl is-enabled "$_u" 2>/dev/null || true)"
+                if [[ "$_state" == "masked" ]] \
+                    || { [[ -L "/etc/systemd/system/${_u}" ]] && [[ "$(readlink "/etc/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u}"
+                    _unmasked=1
+                elif [[ "$_state" == "masked-runtime" ]] \
+                    || { [[ -L "/run/systemd/system/${_u}" ]] && [[ "$(readlink "/run/systemd/system/${_u}" 2>/dev/null || true)" == "/dev/null" ]]; }; then
+                    systemctl unmask --runtime "$_u" >/dev/null 2>&1 || true
+                    log_ok "Unmasked ${_u} (runtime)"
+                    _unmasked=1
+                fi
+            done
+            (( _unmasked > 0 )) && systemctl daemon-reload >/dev/null 2>&1 || true
+            return 0
+        }
     fi
 fi
 if [[ -z "${_RVDK_KIT_SH_LOADED:-}" ]]; then
@@ -1019,18 +1040,26 @@ fi
 
 PG_GID="$(getent group postgres | cut -d: -f3)"
 HP_SYSCTL="/etc/sysctl.d/90-rvdk-pg18-hugepages.conf"
-WANT_HP_SYSCTL="vm.nr_hugepages = ${HUGEPAGES_2MB}
-vm.hugetlb_shm_group = ${PG_GID}"
-
 HP_CHANGED="false"
-if ! printf '%s\n' "$WANT_HP_SYSCTL" | cmp -s - "$HP_SYSCTL" 2>/dev/null; then
-    printf '%s\n' "$WANT_HP_SYSCTL" | rvdk_atomic_write "$HP_SYSCTL" 0644
-    sysctl -p "$HP_SYSCTL" >/dev/null 2>&1 || true
-    HP_CHANGED="true"
-fi
-ALLOC_HP="$(awk '/^HugePages_Total:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
-if (( ALLOC_HP < HUGEPAGES_2MB )); then
-    log_warn "Kernel allocated ${ALLOC_HP}/${HUGEPAGES_2MB} 2MB HugePages due to live RAM fragmentation; huge_pages=try will fall back gracefully until next reboot."
+if [[ -e /proc/sys/vm/nr_hugepages ]]; then
+    WANT_HP_SYSCTL="vm.nr_hugepages = ${HUGEPAGES_2MB}
+vm.hugetlb_shm_group = ${PG_GID}"
+    if ! printf '%s\n' "$WANT_HP_SYSCTL" | cmp -s - "$HP_SYSCTL" 2>/dev/null; then
+        printf '%s\n' "$WANT_HP_SYSCTL" | rvdk_atomic_write "$HP_SYSCTL" 0644
+        sysctl -p "$HP_SYSCTL" >/dev/null 2>&1 || true
+        HP_CHANGED="true"
+    fi
+    ALLOC_HP="$(awk '/^HugePages_Total:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+    [[ "$ALLOC_HP" =~ ^[0-9]+$ ]] || ALLOC_HP=0
+    if (( ALLOC_HP < HUGEPAGES_2MB )); then
+        log_warn "Kernel allocated ${ALLOC_HP}/${HUGEPAGES_2MB} 2MB HugePages due to live RAM fragmentation; huge_pages=try will fall back gracefully until next reboot."
+    fi
+else
+    if [[ -f "$HP_SYSCTL" ]]; then
+        rm -f "$HP_SYSCTL"
+        log_ok "Removed stale HugePages sysctl drop-in (${HP_SYSCTL}; kernel lacks CONFIG_HUGETLBFS)"
+    fi
+    log_skip "Kernel $(uname -r) lacks CONFIG_HUGETLBFS (/proc/sys/vm/nr_hugepages absent); skipping static 2MB HugePages (huge_pages=try)"
 fi
 
 HBA_FILE="/etc/postgresql/${PG_VERSION}/main/pg_hba.conf"
@@ -1097,8 +1126,9 @@ if [[ -d /etc/needrestart ]] || dpkg-query -W -f='${Status}\n' needrestart 2>/de
 fi
 
 # 6. Zero-Disruption Cluster Activation (restart ONLY when required)
-systemctl enable postgresql >/dev/null 2>&1 || true
 PG_UNIT="postgresql@${PG_VERSION}-main.service"
+rvdk_unmask_units postgresql.service "$PG_UNIT"
+systemctl enable postgresql >/dev/null 2>&1 || true
 
 if ! systemctl is-active --quiet "$PG_UNIT" 2>/dev/null; then
     systemctl start postgresql
